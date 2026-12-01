@@ -328,6 +328,22 @@ def _hilo_reenviado(*bloques):
     return "Estas son las notas que me mandaron.\n\n" + "\n\n".join(cabecera + b for b in bloques)
 
 
+def _estilo_gmail(cuerpo):
+    """Como queda un correo reenviado: Gmail convierte las negritas en asteriscos (sacado de un reenvio real)."""
+    return (cuerpo.replace("al mes de OCTUBRE fue", "al mes de *OCTUBRE *fue")
+                  .replace("  * Nota NPS - Satisfacción a NOVIEMBRE es 70.", "   - *Nota NPS – Satisfacción a NOVIEMBRE es 70*.")
+                  .replace("  * DETRACTORES 0 .", "   - *DETRACTORES 0 .*")
+                  .replace("Atentamente\nEjecutivo Comercial", "*Atentamente*\n*Ejecutivo Comercial*"))
+
+
+@con_node
+def test_las_negritas_que_gmail_convierte_en_asteriscos_al_reenviar_no_rompen_la_lectura():
+    cuerpo = _estilo_gmail(_cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "70", "11/26/2026"))
+    assert "mes de *OCTUBRE *fue 90" in cuerpo and "es 70*." in cuerpo  # el formato real del reenvio
+    r = _js("leerCorreo", cuerpo, NOV26)
+    assert [(n["tipo"], n["mes"], n["nota"]) for n in r["notas"]] == [("Final", "2026-10", 90), ("Parcial", "2026-11", 70)]
+
+
 @con_node
 def test_un_hilo_reenviado_con_varios_terminales_se_lee_terminal_por_terminal():
     hilo = _hilo_reenviado(
@@ -350,8 +366,8 @@ def test_un_hilo_reenviado_con_varios_terminales_se_lee_terminal_por_terminal():
 def test_script_completo_con_los_correos_reenviados_a_mano_solo_si_se_agrega_tu_direccion_como_remitente():
     reenviado = {"id": "f1", "from": "Josue Huertas <josuehuertasg@gmail.com>", "internalDate": _ms(2026, 12, 1, 18, 0),
                  "cuerpo": _hilo_reenviado(
-                     _cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "66.666666667", "11/26/2026"),
-                     _cuerpo("H000716", "OCTUBRE", "100", "NOVIEMBRE", "33.333333333", "11/26/2026"))}
+                     _estilo_gmail(_cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "66.666666667", "11/26/2026")),
+                     _estilo_gmail(_cuerpo("H000716", "OCTUBRE", "100", "NOVIEMBRE", "33.333333333", "11/26/2026")))}
     por_defecto = _simular(locales=LOCALES, notas=[], sinLocal=None, mensajes=[reenviado])
     assert len(por_defecto["notas"]) == 1 and "Notas nuevas: 0" in por_defecto["logs"][0]   # un reenvio manual NO entra por defecto
     r = _simular(locales=LOCALES, notas=[], sinLocal=None, mensajes=[reenviado],

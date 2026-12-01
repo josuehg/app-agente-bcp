@@ -46,6 +46,14 @@ var RE_PARCIAL = new RegExp('Nota\\s+NPS\\s*[-–—]\\s*Satisfacci[oó]n\\s+a\\
 
 function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
+/**
+ * El texto del correo en una sola linea y sin los asteriscos de las negritas: al REENVIAR, Gmail convierte lo que estaba en
+ * negrita en "*OCTUBRE *fue 100", y con esos asteriscos las frases no coincidirian.
+ */
+function limpiarTexto(cuerpo) {
+  return String(cuerpo).replace(/\*/g, ' ').replace(/\s+/g, ' ');
+}
+
 function sinAcentos(t) {
   return String(t).normalize('NFD').replace(/[̀-ͯ]/g, '');
 }
@@ -99,7 +107,7 @@ function fechaDeCorte(texto, correo) {
  * fecha_corte}]} o null si no es un correo de notas NPS (por ejemplo, uno de comisiones).
  */
 function leerCorreo(cuerpo, correo) {
-  var t = String(cuerpo).replace(/\s+/g, ' ');
+  var t = limpiarTexto(cuerpo);
   var term = t.match(RE_TERMINAL);
   if (!term) return null;
   var corte = fechaDeCorte(t, correo);
@@ -134,7 +142,7 @@ function leerCorreo(cuerpo, correo) {
  * empiezan en "Estimado socio agente..." y cada bloque se lee por separado. Un correo normal es un solo bloque.
  */
 function leerCorreos(cuerpo, correo) {
-  var t = String(cuerpo).replace(/\s+/g, ' ');
+  var t = limpiarTexto(cuerpo);
   var salida = [];
   t.split(/(?=Estimado\s+Socio\s+Agente)/i).forEach(function (bloque) {
     var lectura = leerCorreo(bloque, correo);
