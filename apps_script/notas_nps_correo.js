@@ -390,7 +390,12 @@ function buscarMensajes() {
 
 function gmail(url) {
   var r = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
-  if (r.getResponseCode() !== 200) throw new Error('Gmail respondió ' + r.getResponseCode() + ' (revisa los permisos del script).');
+  if (r.getResponseCode() !== 200) {
+    var detalle = '';
+    try { detalle = String(JSON.parse(r.getContentText()).error.message || ''); } catch (e) { /* sin detalle */ }
+    throw new Error('Gmail respondió ' + r.getResponseCode() + (detalle ? ': ' + detalle.slice(0, 300) : '') +
+      ' (si dice que la API está desactivada: en Servicios, + , Gmail API, Añadir).');
+  }
   return JSON.parse(r.getContentText());
 }
 

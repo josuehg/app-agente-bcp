@@ -357,6 +357,7 @@ def test_script_completo_lee_correos_solo_html_y_si_gmail_niega_el_permiso_no_es
     r = _simular(locales=LOCALES, notas=[], sinLocal=None, accesoDenegado=True,
                  mensajes=[_msg("m1", "H000715", "OCTUBRE", "90", "NOVIEMBRE", "70", "11/26/2026", _ms(2026, 11, 26))])
     assert "403" in r["error"] and "TOKEN-FALSO" not in r["error"] and len(r["notas"]) == 1
+    assert "Gmail API has not been used" in r["error"] and "Servicios" in r["error"]  # dice el motivo real y como arreglarlo
 
 
 @con_node

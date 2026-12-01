@@ -77,7 +77,7 @@ const sandbox = {
     fetch: (url, opts) => {
       pedidos.push({ url, auth: opts && opts.headers && opts.headers.Authorization });
       const resp = (codigo, cuerpo) => ({ getResponseCode: () => codigo, getContentText: () => JSON.stringify(cuerpo) });
-      if (escenario.accesoDenegado) return resp(403, { error: 'denegado' });
+      if (escenario.accesoDenegado) return resp(403, { error: { message: 'Gmail API has not been used in project 123 before or it is disabled.' } });
       if (url.includes('/messages?')) return resp(200, { messages: mensajes.map(m => ({ id: m.id })) });
       const id = url.split('/messages/')[1].split('?')[0];
       const m = mensajes.find(x => x.id === id);

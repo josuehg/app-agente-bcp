@@ -47,4 +47,6 @@ El bot avisa por Telegram cuando llegan notas nuevas o cambiadas (y marca en rie
   en la sección de notas y el bot también. Se arregla corrigiendo el nombre del local en la hoja **Config** (debe terminar
   en `-H` + los 4 últimos dígitos del terminal) o cargando la nota a mano.
 - Para **quitar el permiso** cuando quieras: <https://myaccount.google.com/permissions> → el proyecto → «Quitar acceso».
+- **Error «Gmail respondió 403»** al ejecutar: la API de Gmail no está activada en el proyecto del script. En el editor,
+  a la izquierda, **Servicios → + → Gmail API → Añadir**, y vuelve a ejecutar.
 - Si Google cambia algo y falla, Apps Script te manda un correo de error; también se ve en **Ejecuciones** (menú izquierdo).
