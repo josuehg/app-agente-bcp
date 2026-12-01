@@ -34,6 +34,17 @@ El local se reconoce por el terminal: `H000715` → el local cuyo nombre termina
 
 El bot avisa por Telegram cuando llegan notas nuevas o cambiadas (y marca en riesgo las parciales menores a 55).
 
+## Cargar lo que llegó ANTES de instalar el reenvío (una sola vez)
+
+El filtro de Gmail solo reenvía correos nuevos. Para cargar el último que ya tenías (por ejemplo el de Rudy del 26/11):
+
+1. En el Gmail personal abre el correo de Rudy, toca los tres puntos **⋮** de arriba → **Reenviar todo**, y envíalo a tu correo
+   institucional. Haz lo mismo con el correo de comisiones de Marion (**Reenviar**).
+   Hazlo dentro de la semana del correo: así la fecha de corte de la nota parcial sale bien (por ejemplo 26/11).
+2. En Apps Script, en `REMITENTES` agrega **temporalmente** tu Gmail: `'josuehuertasg@gmail.com'`. Guarda y ejecuta
+   `cargarNotasDelCorreo`. Un reenvío sale con tu dirección como remitente, y por seguridad se rechaza si no está en la lista.
+3. Revisa la hoja **Notas** y **quita esa dirección** de `REMITENTES`. Guarda.
+
 ## Cosas que conviene saber
 
 - **Solo lee correos de las direcciones de `REMITENTES`** (al inicio del script; ahora Rudy y Marion). Si otro

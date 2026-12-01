@@ -321,6 +321,48 @@ def test_script_completo_carga_la_final_de_faucett_desde_el_correo_de_comisiones
     assert len(r["notas"]) == 1 and [f[1] for f in r["sinLocal"][1:]] == ["H994900"]
 
 
+def _hilo_reenviado(*bloques):
+    """Lo que Gmail arma con 'Reenviar todo': los correos del hilo uno tras otro, cada uno con su encabezado."""
+    cabecera = ("---------- Forwarded message ---------\nDe: Rudy Chávez <rudychaveza@bcp.com.pe>\nDate: jue, 26 nov 2026\n"
+                "Subject: Satisfacción cliente NPS - Venta de seguros y Remesas\nTo: <josuehuertasg@gmail.com>\n\n")
+    return "Estas son las notas que me mandaron.\n\n" + "\n\n".join(cabecera + b for b in bloques)
+
+
+@con_node
+def test_un_hilo_reenviado_con_varios_terminales_se_lee_terminal_por_terminal():
+    hilo = _hilo_reenviado(
+        _cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "66.666666667", "11/26/2026"),
+        _cuerpo("H000716", "OCTUBRE", "100", "NOVIEMBRE", "33.333333333", "11/26/2026"),
+        _cuerpo("H993582", "OCTUBRE", "84.6", "NOVIEMBRE", "100", "11/26/2026"),
+    ) + "\n\n" + _comision()
+    lecturas = _js("leerCorreos", hilo, {"y": 2026, "m": 12, "d": 1})
+    assert [l["terminal"] for l in lecturas] == ["0715", "0716", "3582", "4900"]
+    por_terminal = {l["terminal"]: [(n["tipo"], n["mes"], n["nota"], n["fecha_corte"]) for n in l["notas"]] for l in lecturas}
+    assert por_terminal["0715"] == [("Final", "2026-10", 90, ""), ("Parcial", "2026-11", 66.6, "26/11")]  # cada nota con SU terminal
+    assert por_terminal["0716"] == [("Final", "2026-10", 100, ""), ("Parcial", "2026-11", 33.3, "26/11")]
+    assert por_terminal["3582"] == [("Final", "2026-10", 84.6, ""), ("Parcial", "2026-11", 100, "26/11")]
+    assert por_terminal["4900"] == [("Final", "2026-10", 94.1, "")]
+    assert len(_js("leerCorreos", _cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "70", "11/26/2026"), NOV26)) == 1  # un correo normal: uno solo
+    assert _js("leerCorreos", "Hola, ¿cómo estás? Nada de notas por aquí.", NOV26) == []
+
+
+@con_node
+def test_script_completo_con_los_correos_reenviados_a_mano_solo_si_se_agrega_tu_direccion_como_remitente():
+    reenviado = {"id": "f1", "from": "Josue Huertas <josuehuertasg@gmail.com>", "internalDate": _ms(2026, 12, 1, 18, 0),
+                 "cuerpo": _hilo_reenviado(
+                     _cuerpo("H000715", "OCTUBRE", "90", "NOVIEMBRE", "66.666666667", "11/26/2026"),
+                     _cuerpo("H000716", "OCTUBRE", "100", "NOVIEMBRE", "33.333333333", "11/26/2026"))}
+    por_defecto = _simular(locales=LOCALES, notas=[], sinLocal=None, mensajes=[reenviado])
+    assert len(por_defecto["notas"]) == 1 and "Notas nuevas: 0" in por_defecto["logs"][0]   # un reenvio manual NO entra por defecto
+    r = _simular(locales=LOCALES, notas=[], sinLocal=None, mensajes=[reenviado],
+                 remitentes=["rudychaveza@bcp.com.pe", "josuehuertasg@gmail.com"])
+    filas = {(f[0], f[1], f[5]): (f[2], f[6]) for f in r["notas"][1:]}
+    assert filas == {
+        ("2026-10", "Colon-H0715", "Final"): (90, ""), ("2026-11", "Colon-H0715", "Parcial"): (66.6, "26/11"),
+        ("2026-10", "Fer217-H0716", "Final"): (100, ""), ("2026-11", "Fer217-H0716", "Parcial"): (33.3, "26/11"),
+    }
+
+
 @con_node
 def test_script_completo_actualiza_lo_que_cambio_y_respeta_lo_demas():
     t = _ms(2026, 11, 26, 17, 1)

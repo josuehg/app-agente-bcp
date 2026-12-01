@@ -91,6 +91,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(fuente, sandbox);
+if (escenario.remitentes) sandbox.REMITENTES = escenario.remitentes; // como cuando el dueno agrega una direccion al script
 
 let error = null;
 try {

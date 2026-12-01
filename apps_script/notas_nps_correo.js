@@ -129,6 +129,20 @@ function leerCorreo(cuerpo, correo) {
   return { terminal: term[1].slice(-4), terminalCompleto: 'H' + term[1], corte: corte, notas: notas };
 }
 
+/**
+ * Un correo puede traer VARIOS terminales (por ejemplo un hilo reenviado con "Reenviar todo"): se parte en bloques que
+ * empiezan en "Estimado socio agente..." y cada bloque se lee por separado. Un correo normal es un solo bloque.
+ */
+function leerCorreos(cuerpo, correo) {
+  var t = String(cuerpo).replace(/\s+/g, ' ');
+  var salida = [];
+  t.split(/(?=Estimado\s+Socio\s+Agente)/i).forEach(function (bloque) {
+    var lectura = leerCorreo(bloque, correo);
+    if (lectura) salida.push(lectura);
+  });
+  return salida;
+}
+
 /** El local cuyo nombre termina en -H + los 4 ultimos digitos del terminal. Solo si hay UNO (si no, null). */
 function localDeTerminal(terminal4, locales) {
   var re = new RegExp('-H' + terminal4 + '$', 'i');
@@ -286,8 +300,9 @@ function cargarNotasDelCorreo() {
 
     var leidos = [];
     buscarMensajes().forEach(function (m) {
-      var lectura = leerCorreo(m.cuerpo, aLima(m.fechaMs));
-      if (lectura) leidos.push({ correoMs: m.fechaMs, lectura: lectura });
+      leerCorreos(m.cuerpo, aLima(m.fechaMs)).forEach(function (lectura) {
+        leidos.push({ correoMs: m.fechaMs, lectura: lectura });
+      });
     });
     var asignadas = asignar(reunir(leidos), locales);
     var ahora = aLima(Date.now()).iso;
@@ -402,7 +417,7 @@ function gmail(url) {
 // Para las pruebas con Node (en Apps Script no existe `module` y esta linea no hace nada).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    truncar1: truncar1, mesDeNombre: mesDeNombre, fechaDeCorte: fechaDeCorte, leerCorreo: leerCorreo,
+    truncar1: truncar1, mesDeNombre: mesDeNombre, fechaDeCorte: fechaDeCorte, leerCorreo: leerCorreo, leerCorreos: leerCorreos,
     localDeTerminal: localDeTerminal, reunir: reunir, asignar: asignar, plan: plan, aLima: aLima,
     htmlATexto: htmlATexto, textoDelPayload: textoDelPayload, remitenteValido: remitenteValido, encabezado: encabezado,
     CARGADO_POR: CARGADO_POR
