@@ -110,6 +110,11 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     requiere_justificacion,
     validar_justificacion,
     texto_detalle_justificacion,
+    RESOLUCIONES_ENTREGA,
+    RESOLUCION_MOVIMIENTO_ENTREGA,
+    validar_recepcion,
+    pista_diferencia,
+    texto_ventana,
 )
 
 # Los "scopes" son los permisos que le pedimos a Google. Sin el permiso
@@ -251,6 +256,10 @@ COLUMNAS_REGISTROS = [
     "detalle_diferencia",
     "recontado",
     "dif_al_cerrar",
+    # Lo mismo al ABRIR: si lo contado no coincide con lo que dejo el ultimo Cierre, lo que encontro quien abrio
+    # (en causa_diferencia / detalle_diferencia / recontado), la diferencia y la foto del efectivo que conto.
+    "dif_al_abrir",
+    "foto_efectivo_contado",
 ]
 
 # (etiqueta a mostrar, nombre de columna, valor en soles de esa denominacion)
@@ -845,6 +854,24 @@ def _a_numero(valor):
         return None
 
 
+def _total_crudo(fila: dict):
+    """El total de una fila leida de la hoja (todo texto), calculado como lo hace _tipar_registros: efectivo = suma del
+    desglose (o el efectivo guardado si no hay desglose) + tarjeta. Sin ninguno de esos datos, el total guardado."""
+    desglose = [_a_numero(fila.get(col)) for _, col, _ in DENOMINACIONES]
+    if any(x is not None for x in desglose) or _a_numero(fila.get("efectivo")) is not None:
+        suma = sum(x for x in desglose if x is not None)
+        efectivo = suma if suma > 0 else (_a_numero(fila.get("efectivo")) or 0.0)
+        return efectivo + (_a_numero(fila.get("tarjeta")) or 0.0)
+    return _a_numero(fila.get("total"))
+
+
+def _ultimo_del_local(filas: list[dict], local: str):
+    """El ultimo registro del local (por hora) o None."""
+    propias = [f for f in filas if str(f.get("local", "")) == str(local)]
+    propias.sort(key=lambda f: str(f.get("timestamp", "")))
+    return propias[-1] if propias else None
+
+
 def _leer_registros_crudos() -> list[dict]:
     """Lee la hoja 'Registros' SIN cache (todo como texto). Una sola lectura."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_REGISTROS, COLUMNAS_REGISTROS)
@@ -932,6 +959,16 @@ def apertura_abierta_df(df: pd.DataFrame, local: str, fecha, turno: str):
     return sub.iloc[-1]
 
 
+def ultimo_cierre_df(df: pd.DataFrame, local: str):
+    """El ultimo registro del local, si es un Cierre (lo que deja la caja a quien abre despues), o None."""
+    if df is None or df.empty:
+        return None
+    propios = df[df["local"] == local].sort_values("timestamp")
+    if propios.empty or str(propios.iloc[-1]["tipo"]).strip() != "Cierre":
+        return None
+    return propios.iloc[-1]
+
+
 @st.cache_data(ttl=15, show_spinner=False)
 def estado_turno_cache(local: str, fecha: str, turno: str) -> dict:
     """Igual que estado_turno pero cacheado 15 s. Se usa solo para las
@@ -975,8 +1012,8 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
         # Un Cierre que no cuadra con SU Apertura (la que esta abierta ahora) no se guarda sin justificar. Se valida AQUI,
         # con la lectura fresca, aunque la pagina ya lo haya pedido: asi no se puede saltar.
         datos = dict(datos)
-        ap_total = _a_numero(filas_turno[-1].get("total")) if filas_turno else None
-        ci_total = _a_numero(datos.get("total"))
+        ap_total = _total_crudo(filas_turno[-1]) if filas_turno else None
+        ci_total = _total_crudo(datos)
         if ap_total is not None and ci_total is not None:
             dif = round(ci_total - ap_total, 2)
             datos["dif_al_cerrar"] = dif
@@ -991,6 +1028,28 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
             else:  # cuadra: no se guarda una causa suelta de un intento anterior
                 for campo in ("causa_diferencia", "detalle_diferencia", "recontado"):
                     datos[campo] = ""
+
+    if tipo == "Apertura":
+        # Una Apertura que no coincide con lo que dejo el ultimo Cierre (faltando O sobrando) no se guarda sin que quien
+        # abre recuente, diga que encontro, lo explique y suba la foto del efectivo contado.
+        datos = dict(datos)
+        previo = _ultimo_del_local(todas, datos["local"])
+        if previo is not None and str(previo.get("tipo", "")).strip() == "Cierre":
+            cierre_total, apertura_total = _total_crudo(previo), _total_crudo(datos)
+            if cierre_total is not None and apertura_total is not None:
+                dif = round(apertura_total - cierre_total, 2)
+                datos["dif_al_abrir"] = dif
+                if requiere_justificacion(dif):
+                    if exigir_justificacion:
+                        errores = validar_recepcion(
+                            dif, str(datos.get("recontado", "")).strip() == "Sí", datos.get("causa_diferencia"),
+                            datos.get("detalle_diferencia"), bool(str(datos.get("foto_efectivo_contado", "")).strip()),
+                        )
+                        if errores:
+                            raise JustificacionRequerida(" ".join(errores))
+                else:  # coincide: no se guarda una causa ni una foto sueltas de un intento anterior
+                    for campo in ("causa_diferencia", "detalle_diferencia", "recontado", "foto_efectivo_contado"):
+                        datos[campo] = ""
 
     ws = _get_or_create_worksheet(NOMBRE_HOJA_REGISTROS, COLUMNAS_REGISTROS)
     fila = [datos.get(col, "") for col in COLUMNAS_REGISTROS]
@@ -1119,7 +1178,7 @@ def calcular_saltos_cache(df: pd.DataFrame) -> pd.DataFrame:
 def _tipar_registros(df: pd.DataFrame) -> pd.DataFrame:
     """Fechas, numeros y totales recalculados: igual que se ven en el Dashboard."""
     columnas_denom = [col for _, col, _ in DENOMINACIONES]
-    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", "dif_al_cerrar", *columnas_denom}
+    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", "dif_al_cerrar", "dif_al_abrir", *columnas_denom}
     df = _texto_seguro(df, numericas | {"fecha", "timestamp"})
     df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
     df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")

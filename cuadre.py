@@ -95,6 +95,7 @@ COLUMNAS_SALTO = [
     "estado",
     "id_cierre",  # clave unica del salto: un Cierre solo tiene UNA siguiente Apertura
     "id_apertura",
+    "recepcion",  # lo que dijo quien ABRIO al recibir la caja cuando no coincidia (vacio si coincidia)
 ]
 
 
@@ -428,6 +429,7 @@ def _fila_salto(local: str, cierre: dict, apertura: dict) -> dict:
         "estado": estado,
         "id_cierre": str(cierre.get("id", "")),
         "id_apertura": str(apertura.get("id", "")),
+        "recepcion": _texto_recepcion(apertura),
     }
 
 
@@ -538,7 +540,7 @@ def items_ticket(cortes: pd.DataFrame, saltos: pd.DataFrame, incluir_entregas: b
                         f"apertura {r['fecha_apertura']} {r['hora_apertura']} ({r['nombre_apertura']})"
                     ),
                     "diferencia": float(r["diferencia"]),
-                    "observaciones": "",
+                    "observaciones": str(r.get("recepcion", "") or ""),
                     "id_cierre": str(r.get("id_cierre", "") or ""),
                 }
             )
@@ -905,7 +907,7 @@ def linea_de_tiempo(cortes: pd.DataFrame, saltos: pd.DataFrame, estado_por_salto
                     "persona": f"{s['nombre_cierre']} → {s['nombre_apertura']}",
                     "fondo_ini": s["cierre"], "fondo_fin": s["apertura"],
                     "diferencia": s["diferencia"], "estado": estado_por_salto[s["id_cierre"]],
-                    "observaciones": "", "id_a": s["id_cierre"], "id_b": s["id_apertura"],
+                    "observaciones": str(s.get("recepcion", "") or ""), "id_a": s["id_cierre"], "id_b": s["id_apertura"],
                 }
             )
     salida = pd.DataFrame(filas, columns=COLUMNAS_LINEA)
@@ -1029,6 +1031,11 @@ def alertas_de_registro(registros: pd.DataFrame, id_nuevo, umbral: float = UMBRA
                             "cierre": float(c["cierre"]),
                             "diferencia": float(c["diferencia"]),
                             "observaciones": c["observaciones"],
+                            "ventana": texto_ventana(
+                                _momento(c["fecha"], c["hora_apertura"]), _momento(c["fecha"], c["hora_cierre"]),
+                                "abierto", "cerrado",
+                            ),
+                            "pista": pista_diferencia(_fila_de(de_local, c["id_apertura"]), _fila_de(de_local, c["id_cierre"])),
                         }
                     )
     elif tipo == "Apertura":
@@ -1051,7 +1058,14 @@ def alertas_de_registro(registros: pd.DataFrame, id_nuevo, umbral: float = UMBRA
                             "cierre": float(s["cierre"]),
                             "apertura": float(s["apertura"]),
                             "diferencia": float(s["diferencia"]),
-                            "observaciones": str(nuevo.get("observaciones", "") or "").strip(),
+                            "observaciones": " | ".join(
+                                p for p in (str(nuevo.get("observaciones", "") or "").strip(), _texto_recepcion(nuevo)) if p
+                            ),
+                            "ventana": texto_ventana(
+                                _momento(s["fecha_cierre"], s["hora_cierre"]), _momento(s["fecha_apertura"], s["hora_apertura"]),
+                                "cerrado", "abierto",
+                            ),
+                            "pista": pista_diferencia(_fila_de(de_local, s["id_cierre"]), _fila_de(de_local, s["id_apertura"])),
                         }
                     )
     return alertas
@@ -1089,6 +1103,10 @@ def texto_alerta_diferencia(a: dict, enlace: str = "") -> str:
             f"S/ {a['apertura']:,.2f}",
             "ℹ️ Si fue un retiro o ingreso autorizado, regístralo en Dashboard → Cuadre.",
         ]
+    if a.get("ventana"):
+        lineas.append(f"⏱ Para revisar la cámara: {a['ventana']}")
+    if a.get("pista"):
+        lineas.append(f"💡 {a['pista']}")
     for parte in str(a.get("observaciones", "") or "").strip().split(" | "):
         if parte.strip():
             lineas.append(f"📝 {parte.strip()}")
@@ -1481,19 +1499,40 @@ def texto_detalle_justificacion(detalle, autorizo="") -> str:
 def validar_justificacion(diferencia, recontado, causa, detalle, autorizo=None) -> list[str]:
     """Lo que falta para poder guardar el Cierre ([] = todo en orden, o no hace falta justificar). `autorizo` es el nombre
     escrito; si es None (al guardar, con lo ya armado) se busca dentro del detalle: 'texto (autorizó: Nombre)'."""
+    return _validar_explicacion(
+        diferencia, recontado, causa, detalle, autorizo, CAUSAS_DIFERENCIA, CAUSA_MOVIMIENTO,
+        "Elige la causa de la diferencia.",
+    )
+
+
+# ---------------------------------------------------------------------
+# Justificacion OBLIGATORIA al ABRIR (la "recepcion" de la caja): quien abre cuenta antes de empezar y, si lo que contó no
+# coincide con lo que dejo el ultimo Cierre (mas de UMBRAL_VERDE, faltando O sobrando), no puede guardar la Apertura sin:
+#   1) confirmar que RECONTO,  2) decir que encontro (recibio la caja asi, o hubo un retiro/ingreso autorizado entre turnos),
+#   3) explicarlo en una frase (y, si fue un movimiento, el nombre de quien lo autorizo),  4) subir la FOTO del efectivo contado.
+# La diferencia se sigue cargando a quien CERRO (la "entrega"): quien abre deja constancia de lo que recibio, como un acta.
+# ---------------------------------------------------------------------
+RESOLUCION_RECIBI_ASI = "Recibí la caja así: la diferencia viene del turno anterior"
+RESOLUCION_MOVIMIENTO_ENTREGA = "Hubo un retiro o ingreso autorizado entre turnos"
+RESOLUCIONES_ENTREGA = [RESOLUCION_RECIBI_ASI, RESOLUCION_MOVIMIENTO_ENTREGA]
+
+
+def _validar_explicacion(diferencia, recontado, causa, detalle, autorizo, causas, movimiento, que_elegir, foto=None) -> list[str]:
+    """Nucleo comun de validar_justificacion (Cierre) y validar_recepcion (Apertura). `foto`: None = no se pide;
+    True/False = se pide y esta/no esta."""
     if not requiere_justificacion(diferencia):
         return []
     errores = []
     if not recontado:
         errores.append("Marca que recontaste todo el efectivo y la tarjeta antes de guardar.")
     causa = str(causa or "").strip()
-    if causa not in CAUSAS_DIFERENCIA:
-        errores.append("Elige la causa de la diferencia.")
+    if causa not in causas:
+        errores.append(que_elegir)
     texto = _una_linea(detalle)
     cuerpo = re.sub(r"\(autorizó:[^)]*\)", "", texto).strip()
     if len(cuerpo) < MIN_CARACTERES_DETALLE:
         errores.append(f"Explica qué pasó (al menos {MIN_CARACTERES_DETALLE} letras): una frase, no una palabra.")
-    if causa == CAUSA_MOVIMIENTO:
+    if causa == movimiento:
         if autorizo is None:
             m = re.search(r"autorizó:\s*([^)]+)\)", texto)
             quien = m.group(1).strip() if m else ""
@@ -1501,4 +1540,82 @@ def validar_justificacion(diferencia, recontado, causa, detalle, autorizo=None) 
             quien = _una_linea(autorizo)
         if not quien:
             errores.append("Escribe el nombre de quien autorizó el retiro o ingreso de efectivo.")
+    if foto is not None and not foto:
+        errores.append("Sube la foto del efectivo que contaste (es obligatoria cuando hay diferencia).")
     return errores
+
+
+def validar_recepcion(diferencia, recontado, resolucion, detalle, foto, autorizo=None) -> list[str]:
+    """Lo que falta para poder guardar una APERTURA que no coincide con el ultimo Cierre ([] = en orden o no hace falta)."""
+    return _validar_explicacion(
+        diferencia, recontado, resolucion, detalle, autorizo, RESOLUCIONES_ENTREGA, RESOLUCION_MOVIMIENTO_ENTREGA,
+        "Elige qué encontraste al contar.", foto=bool(foto),
+    )
+
+
+def _texto_recepcion(reg) -> str:
+    """'Recepción: <lo que encontro> — <explicacion>' de una Apertura que se justifico (vacio si no hubo)."""
+    if reg is None:
+        return ""
+    causa = _una_linea(reg.get("causa_diferencia", ""))
+    if not causa:
+        return ""
+    detalle = _una_linea(reg.get("detalle_diferencia", ""))
+    return f"Recepción: {causa}" + (f" — {detalle}" if detalle else "")
+
+
+# ---------------------------------------------------------------------
+# Ayudas para investigar una diferencia
+# ---------------------------------------------------------------------
+COLUMNAS_DENOMINACION = [
+    ("billetes_200", "billetes de S/ 200"), ("billetes_100", "billetes de S/ 100"), ("billetes_50", "billetes de S/ 50"),
+    ("billetes_20", "billetes de S/ 20"), ("billetes_10", "billetes de S/ 10"), ("monedas_5", "monedas de S/ 5"),
+    ("monedas_2", "monedas de S/ 2"), ("monedas_1", "monedas de S/ 1"), ("monedas_050", "monedas de S/ 0.50"),
+    ("monedas_020", "monedas de S/ 0.20"), ("monedas_010", "monedas de S/ 0.10"),
+]
+
+
+def _num(valor) -> float:
+    v = pd.to_numeric(valor, errors="coerce")
+    return 0.0 if pd.isna(v) else float(v)
+
+
+def pista_diferencia(antes, despues) -> str:
+    """Una pista corta de DONDE esta la diferencia entre dos conteos (dict o fila con las columnas de billetes/monedas,
+    'tarjeta' y 'total'): si todo el cambio esta en una sola denominacion (o en la tarjeta), o si coincide con una. Vacio si
+    no hay una pista clara."""
+    if antes is None or despues is None:
+        return ""
+    cambios = []
+    for col, etiqueta in COLUMNAS_DENOMINACION:
+        d = _num(despues.get(col)) - _num(antes.get(col))
+        if abs(d) > 0.005:
+            cambios.append((etiqueta, d))
+    d_tarjeta = _num(despues.get("tarjeta")) - _num(antes.get("tarjeta"))
+    if abs(d_tarjeta) > 0.005:
+        cambios.append(("la tarjeta", d_tarjeta))
+    total = _num(despues.get("total")) - _num(antes.get("total"))
+    if not cambios or abs(total) <= UMBRAL_VERDE:
+        return ""
+    if len(cambios) == 1:
+        etiqueta, d = cambios[0]
+        return f"Todo el cambio está en {etiqueta} ({d:+,.2f}): revisa ahí primero."
+    exactos = [etiqueta for etiqueta, d in cambios if abs(d - total) < 0.005]
+    if exactos:
+        return f"La diferencia ({total:+,.2f}) coincide con el cambio en {exactos[0]}: revisa ahí primero."
+    return ""
+
+
+def texto_ventana(desde, hasta, rotulo_desde: str, rotulo_hasta: str) -> str:
+    """'cerrado 02/12 21:10 → abierto 03/12 08:07 (10 h 57 min)': el tramo de tiempo para revisar la camara."""
+    d, h = pd.to_datetime(desde, errors="coerce"), pd.to_datetime(hasta, errors="coerce")
+    if pd.isna(d) or pd.isna(h):
+        return ""
+    return f"{rotulo_desde} {d:%d/%m %H:%M} → {rotulo_hasta} {h:%d/%m %H:%M} ({texto_espera(minutos_entre(d, h))})"
+
+
+def _fila_de(registros: pd.DataFrame, id_):
+    if registros is None or registros.empty or not str(id_ or "").strip():
+        return None
+    sub = registros[registros["id"].astype(str) == str(id_)]
+    return None if sub.empty else sub.iloc[-1]

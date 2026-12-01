@@ -165,14 +165,10 @@ def test_cada_corte_se_mide_contra_su_propia_apertura_la_ultima(monkeypatch):
     assert _como_dict(ws)["dif_al_cerrar"] == 0.0
 
 
-def test_el_servidor_solo_se_salta_la_regla_si_se_le_dice_explicitamente_y_la_apertura_no_se_toca(monkeypatch):
+def test_el_servidor_solo_se_salta_la_regla_si_se_le_dice_explicitamente(monkeypatch):
     ws, _ = _preparar(monkeypatch, [_apertura()])
     sh.guardar_registro(_cierre(), exigir_justificacion=False)
     assert _como_dict(ws)["dif_al_cerrar"] == -20.0
-    ws2, _ = _preparar(monkeypatch, [_apertura("3500", "08:00"), _apertura("3500", "12:00", "Cierre")])
-    sh.guardar_registro({"id": "a2", "timestamp": "2026-12-01T12:30:00", "fecha": "2026-12-01", "local": "Colon", "turno": "Mañana",
-                         "tipo": "Apertura", "nombre": "Ana", "total": 2000.0})
-    assert _como_dict(ws2)["dif_al_cerrar"] == ""  # a una Apertura no se le pide justificar nada
 
 
 def test_cerrar_sin_apertura_sigue_dando_el_error_de_secuencia(monkeypatch):
@@ -188,3 +184,149 @@ def test_la_apertura_que_se_esta_cerrando_se_encuentra_en_el_dataframe_ya_leido(
     assert sh.apertura_abierta_df(df, "Colon", dt.date(2026, 12, 1), "Mañana") is None      # el ultimo es un Cierre: nada abierto
     assert sh.apertura_abierta_df(df, "Colon", dt.date(2026, 12, 1), "Tarde") is None
     assert sh.apertura_abierta_df(pd.DataFrame(), "Colon", dt.date(2026, 12, 1), "Mañana") is None
+
+
+# ---------------------------------------------------------------------
+# Al ABRIR: la "recepcion" de la caja
+# ---------------------------------------------------------------------
+from cuadre import (  # noqa: E402
+    RESOLUCION_MOVIMIENTO_ENTREGA,
+    RESOLUCION_RECIBI_ASI,
+    RESOLUCIONES_ENTREGA,
+    calcular_saltos,
+    items_ticket,
+    linea_de_tiempo,
+    pista_diferencia,
+    texto_ventana,
+    validar_recepcion,
+)
+
+
+def _cierre_previo(total="3500", hora="21:10", local="Colon"):
+    return {"local": local, "fecha": "2026-11-30", "turno": "Tarde", "tipo": "Cierre", "nombre": "Pedro", "total": total,
+            "timestamp": f"2026-11-30T{hora}:00"}
+
+
+def _abrir(total=3480.0, **extra):
+    return {"id": "a9", "timestamp": "2026-12-01T08:07:00", "fecha": "2026-12-01", "local": "Colon", "turno": "Mañana",
+            "tipo": "Apertura", "nombre": "Ana", "total": total, **extra}
+
+
+def test_validar_recepcion_pide_recuento_resolucion_explicacion_nombre_y_foto():
+    assert validar_recepcion(0.5, False, "", "", False) == []                         # coincide: no se pide nada
+    assert len(validar_recepcion(-20, False, "", "", False)) == 4                    # recuento + que encontro + explicacion + foto
+    ok = "faltaban dos billetes de 50 en la caja"
+    assert validar_recepcion(-20, True, RESOLUCION_RECIBI_ASI, ok, True) == []
+    assert validar_recepcion(+30, True, RESOLUCION_RECIBI_ASI, ok, True) == []        # tambien si SOBRA
+    assert any("foto" in e for e in validar_recepcion(-20, True, RESOLUCION_RECIBI_ASI, ok, False))
+    assert any("qué encontraste" in e for e in validar_recepcion(-20, True, "No sé", ok, True))
+    assert any("autorizó" in e for e in validar_recepcion(-200, True, RESOLUCION_MOVIMIENTO_ENTREGA, ok, True))
+    assert validar_recepcion(-200, True, RESOLUCION_MOVIMIENTO_ENTREGA, ok, True, "Josué") == []
+    assert validar_recepcion(-200, True, RESOLUCION_MOVIMIENTO_ENTREGA, ok + " (autorizó: Josué)", True) == []
+    assert RESOLUCIONES_ENTREGA == [RESOLUCION_RECIBI_ASI, RESOLUCION_MOVIMIENTO_ENTREGA]
+
+
+def test_una_apertura_que_no_coincide_con_el_ultimo_cierre_no_se_guarda_sin_justificar(monkeypatch):
+    ws, avisos = _preparar(monkeypatch, [_cierre_previo()])
+    with pytest.raises(sh.JustificacionRequerida) as error:
+        sh.guardar_registro(_abrir())
+    assert "recontaste" in str(error.value) and "foto" in str(error.value)
+    assert ws.filas == [] and avisos == []
+    # sin la foto del efectivo contado tampoco
+    with pytest.raises(sh.JustificacionRequerida) as error:
+        sh.guardar_registro(_abrir(causa_diferencia=RESOLUCION_RECIBI_ASI, recontado="Sí",
+                                   detalle_diferencia="faltaban dos billetes de 50"))
+    assert "foto" in str(error.value) and ws.filas == []
+
+
+def test_una_apertura_justificada_se_guarda_con_la_diferencia_y_la_foto_faltando_o_sobrando(monkeypatch):
+    for total, esperado in ((3480.0, -20.0), (3530.0, 30.0)):
+        ws, avisos = _preparar(monkeypatch, [_cierre_previo()])
+        sh.guardar_registro(_abrir(total=total, causa_diferencia=RESOLUCION_RECIBI_ASI, recontado="Sí",
+                                   detalle_diferencia="la caja estaba así al abrir", foto_efectivo_contado="https://drive/foto1"))
+        fila = _como_dict(ws)
+        assert fila["dif_al_abrir"] == esperado and fila["causa_diferencia"] == RESOLUCION_RECIBI_ASI
+        assert fila["foto_efectivo_contado"] == "https://drive/foto1" and fila["recontado"] == "Sí"
+        assert fila["dif_al_cerrar"] == "" and len(avisos) == 1
+
+
+def test_una_apertura_que_coincide_no_pide_nada_y_no_guarda_causas_ni_fotos_sueltas(monkeypatch):
+    ws, _ = _preparar(monkeypatch, [_cierre_previo()])
+    sh.guardar_registro(_abrir(total=3500.4, causa_diferencia=RESOLUCION_RECIBI_ASI, detalle_diferencia="viejo", recontado="Sí",
+                               foto_efectivo_contado="https://drive/vieja"))
+    fila = _como_dict(ws)
+    assert fila["dif_al_abrir"] == 0.4 and fila["causa_diferencia"] == "" and fila["foto_efectivo_contado"] == ""
+
+
+def test_la_primera_apertura_de_un_local_y_la_de_otro_local_no_se_comparan(monkeypatch):
+    ws, _ = _preparar(monkeypatch, [])
+    sh.guardar_registro(_abrir())                               # primera Apertura del local: no hay con que comparar
+    assert _como_dict(ws)["dif_al_abrir"] == ""
+    ws2, _ = _preparar(monkeypatch, [_cierre_previo(local="Zol A")])
+    sh.guardar_registro(_abrir())                               # el Cierre es de OTRO local
+    assert _como_dict(ws2)["dif_al_abrir"] == ""
+
+
+def test_el_total_de_una_fila_se_calcula_igual_que_en_el_dashboard_aunque_el_total_guardado_este_viejo(monkeypatch):
+    fila = {"billetes_100": "3000", "monedas_5": "0", "tarjeta": "500", "total": "9999"}
+    assert sh._total_crudo(fila) == 3500.0                      # desglose + tarjeta, no el total viejo
+    assert sh._total_crudo({"efectivo": "3000", "tarjeta": "500"}) == 3500.0
+    assert sh._total_crudo({"total": "3,500.50"}) == 3500.5     # sin desglose: el total guardado
+    assert sh._total_crudo({}) is None
+    # y se usa al guardar: la apertura cuenta 3000+500 = 3500 y el Cierre previo (total viejo 9999) tambien vale 3500
+    ws, _ = _preparar(monkeypatch, [{**_cierre_previo("9999"), "billetes_100": "3000", "tarjeta": "500"}])
+    sh.guardar_registro({**_abrir(), "billetes_100": 3000.0, "tarjeta": 500.0, "total": 3500.0})
+    assert _como_dict(ws)["dif_al_abrir"] == 0.0
+
+
+def test_pista_de_donde_esta_la_diferencia():
+    antes = {"billetes_100": 3000.0, "billetes_50": 200.0, "tarjeta": 500.0, "total": 3700.0}
+    assert "billetes de S/ 50" in pista_diferencia(antes, {**antes, "billetes_50": 150.0, "total": 3650.0})   # todo en una denominacion
+    assert "la tarjeta" in pista_diferencia(antes, {**antes, "tarjeta": 440.0, "total": 3640.0})
+    # varios cambios y NINGUNO explica la diferencia total (-100 y +50 = -50): no se inventa una pista
+    despues = {"billetes_100": 2900.0, "billetes_50": 250.0, "tarjeta": 500.0, "total": 3650.0}
+    assert pista_diferencia(antes, despues) == ""
+    # varios cambios, pero uno coincide exactamente con la diferencia total (los otros se compensan entre si)
+    despues2 = {"billetes_100": 3000.0, "billetes_50": 150.0, "monedas_5": 5.0, "monedas_2": -5.0, "tarjeta": 500.0, "total": 3650.0}
+    assert "coincide con el cambio en billetes de S/ 50" in pista_diferencia(antes, despues2)
+    assert pista_diferencia(antes, {**antes, "billetes_50": 199.0, "total": 3699.0}) == ""                    # S/ 1: redondeo, sin pista
+    assert pista_diferencia(None, antes) == "" and pista_diferencia(antes, None) == ""
+
+
+def test_la_ventana_para_la_camara_dice_desde_cuando_hasta_cuando():
+    t = texto_ventana(pd.Timestamp("2026-11-30 21:10"), pd.Timestamp("2026-12-01 08:07"), "cerrado", "abierto")
+    assert t == "cerrado 30/11 21:10 → abierto 01/12 08:07 (10 h 57 min)"
+    assert texto_ventana(None, pd.Timestamp("2026-12-01 08:07"), "a", "b") == ""
+
+
+def _registros_entrega():
+    def r(id_, tipo, fecha, turno, hora, total, billetes_100, nombre, **extra):
+        base = {"id": id_, "local": "Colon", "fecha": fecha, "turno": turno, "tipo": tipo, "nombre": nombre,
+                "timestamp": pd.Timestamp(f"{fecha} {hora}"), "efectivo": total, "tarjeta": 0.0, "total": total,
+                "billetes_100": billetes_100, "billetes_50": 0.0, "num_operaciones": 30.0 if tipo == "Cierre" else float("nan"),
+                "observaciones": "Sin novedad", "motivo_cierre_otro_nombre": "", "causa_diferencia": "", "detalle_diferencia": ""}
+        base.update(extra)
+        return base
+
+    return pd.DataFrame([
+        r("a0", "Apertura", dt.date(2026, 11, 30), "Tarde", "14:30", 3500.0, 3500.0, "Pedro"),
+        r("c0", "Cierre", dt.date(2026, 11, 30), "Tarde", "21:10", 3500.0, 3500.0, "Pedro"),
+        r("a1", "Apertura", dt.date(2026, 12, 1), "Mañana", "08:07", 3400.0, 3400.0, "Ana",
+          causa_diferencia=RESOLUCION_RECIBI_ASI, detalle_diferencia="faltaba un billete de 100 en la caja"),
+    ])
+
+
+def test_lo_que_dijo_quien_abrio_llega_a_la_linea_de_tiempo_a_la_liquidacion_y_a_la_alerta_con_ventana_y_pista():
+    df = _registros_entrega()
+    saltos = calcular_saltos(df)
+    assert saltos.iloc[0]["recepcion"] == f"Recepción: {RESOLUCION_RECIBI_ASI} — faltaba un billete de 100 en la caja"
+    linea = linea_de_tiempo(pd.DataFrame(), saltos, {saltos.iloc[0]["id_cierre"]: "🔴 Diferencia"})
+    assert "Recepción:" in linea.iloc[0]["observaciones"]
+    assert "Recepción:" in items_ticket(pd.DataFrame(), saltos).iloc[0]["observaciones"]
+    alerta = alertas_de_registro(df, "a1", umbral=6)[0]
+    assert alerta["ventana"] == "cerrado 30/11 21:10 → abierto 01/12 08:07 (10 h 57 min)"
+    assert "billetes de S/ 100" in alerta["pista"]
+    texto = texto_alerta_diferencia(alerta).split("\n")
+    assert any(l.startswith("⏱ Para revisar la cámara: cerrado 30/11 21:10") for l in texto)
+    assert any(l.startswith("💡 Todo el cambio está en billetes de S/ 100") for l in texto)
+    assert any(l.startswith("📝 Recepción:") for l in texto)

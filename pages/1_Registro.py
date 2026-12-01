@@ -306,41 +306,78 @@ total = efectivo + tarjeta
 st.metric("Total (efectivo + tarjeta)", f"S/ {total:,.2f}")
 
 # ---------------------------------------------------------------------
-# Justificacion OBLIGATORIA: si este Cierre no cuadra con la Apertura de su corte (mas de S/ 1), no se puede guardar sin
-# recontar, elegir la causa y explicar que paso (y, si fue un retiro o ingreso, quien lo autorizo). Tambien se valida al
-# guardar (sheets_utils.guardar_registro), asi que no se puede saltar.
+# Justificacion OBLIGATORIA. Al CERRAR: si el Cierre no cuadra con la Apertura de su corte (mas de S/ 1). Al ABRIR: si lo que
+# contaste no coincide con lo que dejo el ultimo Cierre (faltando O sobrando). En los dos casos no se puede guardar sin recontar,
+# explicar que paso / que encontraste y (si fue un movimiento) quien lo autorizo; al abrir ademas va la foto del efectivo que
+# contaste. Tambien se valida al guardar (sheets_utils.guardar_registro), asi que no se puede saltar.
 # ---------------------------------------------------------------------
-dif_cierre = None
+es_apertura = tipo == "Apertura"
+dif_ref = None
+_ref = None  # contra que se compara: la Apertura de este corte (al cerrar) o el ultimo Cierre (al abrir)
 justif_recontado, justif_causa, justif_autorizo, justif_detalle = False, "", "", ""
-if tipo == "Cierre" and total > 0:
-    _ap_corte = sh.apertura_abierta_df(registros_df, local, sh.hoy_local(), turno)
-    if _ap_corte is not None:
-        dif_cierre = round(total - float(_ap_corte["total"]), 2)
-hay_justif = sh.requiere_justificacion(dif_cierre)
-if hay_justif:
-    st.error(
-        f"⚠️ Este Cierre **no cuadra** con la Apertura de este corte: {'faltan' if dif_cierre < 0 else 'sobran'} "
-        f"**S/ {abs(dif_cierre):,.2f}**. Antes de guardar tienes que justificarlo (es obligatorio)."
+foto_efectivo_contado = None
+if total > 0:
+    _ref = (
+        sh.ultimo_cierre_df(registros_df, local)
+        if es_apertura
+        else sh.apertura_abierta_df(registros_df, local, sh.hoy_local(), turno)
     )
+    if _ref is not None:
+        dif_ref = round(total - float(_ref["total"]), 2)
+hay_justif = sh.requiere_justificacion(dif_ref)
+_mov = sh.RESOLUCION_MOVIMIENTO_ENTREGA if es_apertura else sh.CAUSA_MOVIMIENTO
+if hay_justif:
+    _cuanto = f"{'faltan' if dif_ref < 0 else 'sobran'} **S/ {abs(dif_ref):,.2f}**"
+    if es_apertura:
+        _hora_ref = pd.to_datetime(_ref["timestamp"]).strftime("%H:%M") if pd.notna(_ref["timestamp"]) else ""
+        st.error(
+            f"⚠️ Esta Apertura **no coincide** con el último Cierre ({_ref['nombre'] or 'alguien'}, {_ref['turno']}, "
+            f"{_ref['fecha']:%d/%m} {_hora_ref}): {_cuanto} respecto de lo que dejó. Antes de guardar cuenta de nuevo y deja "
+            "constancia de lo que encontraste (es obligatorio)."
+        )
+    else:
+        st.error(
+            f"⚠️ Este Cierre **no cuadra** con la Apertura de este corte: {_cuanto}. Antes de guardar tienes que "
+            "justificarlo (es obligatorio)."
+        )
+    _ventana = sh.texto_ventana(
+        _ref["timestamp"], sh.ahora_local().replace(tzinfo=None), "cerrado" if es_apertura else "abierto", "ahora"
+    )
+    if _ventana:
+        st.caption(f"⏱ {_ventana}")
+    _pista = sh.pista_diferencia(_ref, {**cantidades, "tarjeta": tarjeta, "total": total})
+    if _pista:
+        st.info(f"💡 {_pista}")
     justif_recontado = st.checkbox("✅ Recontré todo el efectivo y la tarjeta", key=f"justif_recont_{v}")
     justif_causa = (
         st.selectbox(
-            "¿Por qué crees que no cuadra?", sh.CAUSAS_DIFERENCIA, index=None, placeholder="Elige la causa",
+            "¿Qué encontraste al contar?" if es_apertura else "¿Por qué crees que no cuadra?",
+            sh.RESOLUCIONES_ENTREGA if es_apertura else sh.CAUSAS_DIFERENCIA,
+            index=None,
+            placeholder="Elige una opción",
             key=f"justif_causa_{v}",
         )
         or ""
     )
-    if justif_causa == sh.CAUSA_MOVIMIENTO:
+    if justif_causa == _mov:
         justif_autorizo = st.text_input("Nombre de quien autorizó el retiro o ingreso", key=f"justif_aut_{v}")
     justif_detalle = st.text_area(
-        "Explica qué pasó",
-        placeholder="Ej: retiré S/ 200 para depositar en el banco; me lo pidió el administrador",
+        "Explica qué encontraste" if es_apertura else "Explica qué pasó",
+        placeholder=(
+            "Ej: faltaban dos billetes de 50 en la caja; lo recontamos con el personal de confianza"
+            if es_apertura
+            else "Ej: retiré S/ 200 para depositar en el banco; me lo pidió el administrador"
+        ),
         key=f"justif_det_{v}",
     )
+    if es_apertura:
+        foto_efectivo_contado = st.file_uploader(
+            "📷 Foto del efectivo que contaste (obligatoria por la diferencia)",
+            type=["jpg", "jpeg", "png"],
+            key=f"foto_efec_{v}",
+        )
 _detalle_justif = (
-    sh.texto_detalle_justificacion(justif_detalle, justif_autorizo if justif_causa == sh.CAUSA_MOVIMIENTO else "")
-    if hay_justif
-    else ""
+    sh.texto_detalle_justificacion(justif_detalle, justif_autorizo if justif_causa == _mov else "") if hay_justif else ""
 )
 
 num_operaciones = None
@@ -458,9 +495,16 @@ if enviado:
                 )
 
     if hay_justif:
-        errores.extend(
-            sh.validar_justificacion(dif_cierre, justif_recontado, justif_causa, justif_detalle, justif_autorizo)
-        )
+        if es_apertura:
+            errores.extend(
+                sh.validar_recepcion(
+                    dif_ref, justif_recontado, justif_causa, justif_detalle, foto_efectivo_contado is not None, justif_autorizo
+                )
+            )
+        else:
+            errores.extend(
+                sh.validar_justificacion(dif_ref, justif_recontado, justif_causa, justif_detalle, justif_autorizo)
+            )
 
     if errores:
         for error_texto in errores:
@@ -624,7 +668,7 @@ def _dialogo_confirmar_registro():
         _linea_meta = f"- **Meta del turno:** {_res_meta['meta']} · {_estado_meta}"
 
     _linea_justif = (
-        f"- **Diferencia justificada:** S/ {dif_cierre:+,.2f} · {justif_causa} — {_detalle_justif}" if hay_justif else ""
+        f"- **Diferencia justificada:** S/ {dif_ref:+,.2f} · {justif_causa} — {_detalle_justif}" if hay_justif else ""
     )
     st.write(f"Vas a guardar un registro de **{tipo}** del turno **{turno}** en **{local}**:")
     st.markdown(
@@ -644,6 +688,7 @@ def _dialogo_confirmar_registro():
         ("Voucher saldo inicial", foto_voucher_saldo_inicial_tarjeta),
         ("Voucher saldo final", foto_voucher_saldo_final_tarjeta),
         ("Voucher N° movimientos", foto_voucher_nro_movimientos),
+        ("Efectivo contado", foto_efectivo_contado),
     ]
     fotos_adjuntas = [(etiqueta, archivo) for etiqueta, archivo in fotos if archivo is not None]
     if fotos_adjuntas:
@@ -716,7 +761,9 @@ def _dialogo_confirmar_registro():
                     "causa_diferencia": justif_causa if hay_justif else "",
                     "detalle_diferencia": _detalle_justif,
                     "recontado": "Sí" if (hay_justif and justif_recontado) else "",
-                    "dif_al_cerrar": dif_cierre if dif_cierre is not None else "",
+                    "dif_al_cerrar": dif_ref if (not es_apertura and dif_ref is not None) else "",
+                    "dif_al_abrir": dif_ref if (es_apertura and dif_ref is not None) else "",
+                    "foto_efectivo_contado": _subir(foto_efectivo_contado, "efectivo_contado") if hay_justif else "",
                 }
                 sh.guardar_registro(datos)
         except sh.JustificacionRequerida as error:

@@ -137,7 +137,7 @@ def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt
                 "detalle": f"{s['tipo_salto']}: cierre {s['turno_cierre']} {s['hora_cierre']} → apertura {s['fecha_apertura']:%d/%m} {s['hora_apertura']}",
                 "diferencia": float(d), "estado": _estado(bool(s["_autorizado"]), float(s["_ajuste"])),
                 "ajuste": float(s["_ajuste"]), "restante": float(s["_restante"]), "autorizo": quien, "motivo": motivo,
-                "id_cierre": str(s["id_cierre"]), "observaciones": "",
+                "id_cierre": str(s["id_cierre"]), "observaciones": _limpiar_observaciones(s.get("recepcion", "")),
             })
     salida = pd.DataFrame(filas, columns=COLUMNAS_INFORME + ["id_cierre"])
     if salida.empty:
