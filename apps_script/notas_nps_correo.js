@@ -19,7 +19,7 @@
 // ====================================================================================================
 // Solo se leen correos de estas direcciones (si otro ejecutivo te manda la nota, agrega su correo aqui). No se acepta
 // "cualquier @bcp.com.pe": alguien podria falsificar el remitente y cambiar notas que deciden pagos.
-var REMITENTES = ['rudychaveza@bcp.com.pe'];
+var REMITENTES = ['rudychaveza@bcp.com.pe', 'mestremadoyro@bcp.com.pe'];
 var DIAS_ATRAS = 45;            // cuantos dias hacia atras mira en cada corrida
 var CARGADO_POR = 'Correo BCP'; // asi aparece en la columna "cargado_por" de la hoja Notas
 var HOJA_NOTAS = 'Notas';
@@ -38,6 +38,10 @@ var MESES = {
 var NOMBRE_MES = '[A-Za-zÁÉÍÓÚáéíóúÑñ]+';
 var NUMERO = '(\\d+(?:[.,]\\d+)?)';
 var RE_FINAL = new RegExp('nota\\s+de\\s+NPS\\s+al\\s+mes\\s+de\\s+(' + NOMBRE_MES + ')\\s+fue\\s+' + NUMERO, 'i');
+// El correo mensual de comisiones (Marion Estremadoyro): "RESULTADO NPS OCTUBRE 2026  94.117647058823536" = nota FINAL del mes.
+// Solo se lee esa frase: los montos de comisiones del mismo correo se ignoran.
+var RE_RESULTADO = new RegExp('RESULTADO\\s+NPS\\s+(' + NOMBRE_MES + ')\\s+(20\\d{2})\\s+' + NUMERO, 'i');
+var RE_TERMINAL = /terminal\s+(?:N[°º.]?\s*)?H(\d{3,})/i;
 var RE_PARCIAL = new RegExp('Nota\\s+NPS\\s*[-–—]\\s*Satisfacci[oó]n\\s+a\\s+(' + NOMBRE_MES + ')\\s+es\\s+' + NUMERO, 'i');
 
 function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -96,7 +100,7 @@ function fechaDeCorte(texto, correo) {
  */
 function leerCorreo(cuerpo, correo) {
   var t = String(cuerpo).replace(/\s+/g, ' ');
-  var term = t.match(/terminal\s+H(\d{3,})/i);
+  var term = t.match(RE_TERMINAL);
   if (!term) return null;
   var corte = fechaDeCorte(t, correo);
   var notas = [];
@@ -113,6 +117,14 @@ function leerCorreo(cuerpo, correo) {
   }
   agregar(t.match(RE_FINAL), 'Final');
   agregar(t.match(RE_PARCIAL), 'Parcial');
+  var resultado = t.match(RE_RESULTADO);
+  if (resultado && !notas.some(function (n) { return n.tipo === 'Final'; })) {
+    var mesR = MESES[sinAcentos(resultado[1]).toLowerCase()];
+    var valorR = numero(resultado[3]);
+    if (mesR && isFinite(valorR) && valorR >= 0 && valorR <= 100) {
+      notas.push({ tipo: 'Final', mes: resultado[2] + '-' + pad2(mesR), nota: truncar1(valorR), fecha_corte: '' });
+    }
+  }
   if (!notas.length) return null;
   return { terminal: term[1].slice(-4), terminalCompleto: 'H' + term[1], corte: corte, notas: notas };
 }

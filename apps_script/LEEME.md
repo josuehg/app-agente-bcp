@@ -4,8 +4,16 @@ Un script que corre **dentro de tu Google** (no en Railway): lee los correos del
 lectura**, saca la nota de cada terminal y la escribe en la hoja **Notas** de tu Google Sheet (la que usa la app).
 No se guarda ninguna clave en ningún lado.
 
-Cada correo trae, por terminal: la nota **Final** del mes cerrado y la **Parcial** del mes en curso. El local se reconoce
-por el terminal: `H000715` → el local cuyo nombre termina en `-H0715`.
+Lee dos tipos de correo:
+
+- **Rudy Chávez** (`rudychaveza@bcp.com.pe`), casi semanal, para 5 locales: por terminal, la nota **Final** del mes cerrado y la
+  **Parcial** del mes en curso.
+- **Marion Estremadoyro** (`mestremadoyro@bcp.com.pe`), ejecutiva de **Faucett** (terminal H994900): su correo mensual de
+  **comisiones** trae la nota **Final** del mes ("RESULTADO NPS OCTUBRE 2026"). Solo se lee esa frase; los montos de
+  comisión del correo se ignoran. No manda notas parciales.
+
+El local se reconoce por el terminal: `H000715` → el local cuyo nombre termina en `-H0715`; `H994900` → el que termina en
+`-H4900` (el de Faucett debe llamarse así en la hoja **Config**, por ejemplo `Faucett A50-H4900`).
 
 ## Instalación (una sola vez, ~10 minutos)
 
@@ -28,7 +36,7 @@ El bot avisa por Telegram cuando llegan notas nuevas o cambiadas (y marca en rie
 
 ## Cosas que conviene saber
 
-- **Solo lee correos de las direcciones de `REMITENTES`** (al inicio del script; ahora `rudychaveza@bcp.com.pe`). Si otro
+- **Solo lee correos de las direcciones de `REMITENTES`** (al inicio del script; ahora Rudy y Marion). Si otro
   ejecutivo te manda la nota, agrega su dirección ahí. No se acepta «cualquier @bcp.com.pe» porque el remitente se puede
   falsificar y estas notas deciden pagos.
 - **Mira los últimos 45 días** en cada corrida y deja una sola nota por local, mes y tipo (la del correo más reciente).

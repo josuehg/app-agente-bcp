@@ -227,6 +227,41 @@ def test_solo_se_aceptan_los_remitentes_de_la_lista():
 
 
 # ---------------------------------------------------------------------
+# El correo mensual de comisiones de la ejecutiva de Faucett (trae la nota FINAL del mes)
+# ---------------------------------------------------------------------
+def _comision(terminal="H994900", mes="OCTUBRE", nota="94.117647058823536", total="s/2000.5"):
+    return (
+        f"AREQUIPA, 05 DE NOVIEMBRE DEL 2026\n\nEstimado Socio Agente BCP BOTICA EJEMPLO - Terminal N° {terminal}\n"
+        f"Por medio del presente correo lo saludamos; le damos sus resultados correspondientes al mes de {mes} 2026.\n\n"
+        f"Recuerde que la meta mínima de NPS (encuestas) es 75%.\nRESULTADO NPS {mes} 2026\n {nota}\n\n"
+        "LLEGASTE A LA META, FELICITACIONES\nSocio, recuerde que, si su promedio de NPS es menor al 45%, se aplicarán descuentos.\n\n"
+        f"RESUMEN {mes} 2026\nTOTAL TRANSACCIONES POS\n 9100\nVENTA DE SEGUROS S/5.99\ns/0\nTVS COMISIÓN\ns/0\nDEVOLUCIÓN NPS\ns/0\n"
+        f"NPS - 2 SOLES {mes}\ns/0\nDESCUENTO NPS (ENCUESTAS)\ns/0\nTOTAL COMISIÓN {mes} 2026 (EMISIÓN DE COMPROBANTE)\n{total}\n"
+        "Fecha Máxima de entrega MIERCOLES 11/11/2026.\nCAMPAÑAS NOVIEMBRE 2026\nMarion Estremadoyro\nEjecutiva comercial Agente BCP\n"
+    )
+
+
+@con_node
+def test_del_correo_de_comisiones_solo_se_lee_la_nota_final_y_se_ignoran_los_montos():
+    r = _js("leerCorreo", _comision(), NOV26)
+    assert r["terminal"] == "4900" and r["terminalCompleto"] == "H994900"
+    assert r["notas"] == [{"tipo": "Final", "mes": "2026-10", "nota": 94.1, "fecha_corte": ""}]  # cortada a 1 decimal; el mes y el anio vienen en la frase
+    # sin la frase "RESULTADO NPS ..." no hay nota, por mas numeros y montos que traiga el correo
+    sin_nota = _comision().replace("RESULTADO NPS OCTUBRE 2026\n 94.117647058823536", "RESULTADO DEL MES")
+    assert _js("leerCorreo", sin_nota, NOV26) is None
+    # una nota fuera de rango o un mes inventado no se carga
+    assert _js("leerCorreo", _comision(nota="940"), NOV26) is None
+    assert _js("leerCorreo", _comision(mes="OCTOBRE"), NOV26) is None
+
+
+@con_node
+def test_las_dos_ejecutivas_son_remitentes_validos_pero_nadie_mas():
+    r = ["rudychaveza@bcp.com.pe", "mestremadoyro@bcp.com.pe"]
+    assert _js("remitenteValido", "Marion Estremadoyro Pacon <mestremadoyro@bcp.com.pe>", r) is True
+    assert _js("remitenteValido", "Marion <mestremadoyro@bcp.com.pe.falso.net>", r) is False
+
+
+# ---------------------------------------------------------------------
 # El script completo contra un Google simulado
 # ---------------------------------------------------------------------
 LOCALES = ["Colon-H0715", "Fer217-H0716", "ZolA-H3582"]
@@ -264,7 +299,26 @@ def test_script_completo_crea_la_hoja_carga_las_notas_y_la_segunda_corrida_no_du
     assert "Notas nuevas: 0" in r["logs"][1] and "Sin cambios: 4" in r["logs"][1] and "Terminales sin local: 0" in r["logs"][1]
     assert [(f[1], f[3]) for f in r["sinLocal"][1:]] == [("H999999", "Final"), ("H999999", "Parcial")]
     assert r["pedidos"] > 0 and r["autorizacionEnTodos"]
-    assert "from:(rudychaveza@bcp.com.pe)" in r["consulta"] and "newer_than:45d" in r["consulta"]
+    assert "from:(rudychaveza@bcp.com.pe OR mestremadoyro@bcp.com.pe)" in r["consulta"] and "newer_than:45d" in r["consulta"]
+
+
+@con_node
+def test_script_completo_carga_la_final_de_faucett_desde_el_correo_de_comisiones():
+    marion = "Marion Estremadoyro Pacon <mestremadoyro@bcp.com.pe>"
+    mensajes = [
+        {"id": "c1", "from": marion, "internalDate": _ms(2026, 11, 6, 0, 29), "cuerpo": _comision()},
+        _msg("m1", "H000715", "OCTUBRE", "90", "NOVIEMBRE", "70", "11/26/2026", _ms(2026, 11, 26, 17)),
+        # el mismo correo de comisiones, pero enviado por otra persona: no se acepta
+        {"id": "c2", "from": "Otro <alguien@bcp.com.pe>", "internalDate": _ms(2026, 11, 7), "cuerpo": _comision(nota="10")},
+    ]
+    r = _simular(locales=LOCALES + ["Faucett A50-H4900"], notas=None, sinLocal=None, mensajes=mensajes)
+    assert r["error"] is None
+    filas = {(f[0], f[1], f[5]): f[2] for f in r["notas"][1:]}
+    assert filas[("2026-10", "Faucett A50-H4900", "Final")] == 94.1
+    assert filas[("2026-10", "Colon-H0715", "Final")] == 90 and len(filas) == 3
+    # si el local de Faucett no esta en Config con ese codigo, la nota queda en NotasSinLocal y no se pierde
+    r = _simular(locales=LOCALES, notas=None, sinLocal=None, mensajes=mensajes[:1])
+    assert len(r["notas"]) == 1 and [f[1] for f in r["sinLocal"][1:]] == ["H994900"]
 
 
 @con_node
