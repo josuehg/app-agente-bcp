@@ -305,6 +305,44 @@ total = efectivo + tarjeta
 # recalcula al instante.
 st.metric("Total (efectivo + tarjeta)", f"S/ {total:,.2f}")
 
+# ---------------------------------------------------------------------
+# Justificacion OBLIGATORIA: si este Cierre no cuadra con la Apertura de su corte (mas de S/ 1), no se puede guardar sin
+# recontar, elegir la causa y explicar que paso (y, si fue un retiro o ingreso, quien lo autorizo). Tambien se valida al
+# guardar (sheets_utils.guardar_registro), asi que no se puede saltar.
+# ---------------------------------------------------------------------
+dif_cierre = None
+justif_recontado, justif_causa, justif_autorizo, justif_detalle = False, "", "", ""
+if tipo == "Cierre" and total > 0:
+    _ap_corte = sh.apertura_abierta_df(registros_df, local, sh.hoy_local(), turno)
+    if _ap_corte is not None:
+        dif_cierre = round(total - float(_ap_corte["total"]), 2)
+hay_justif = sh.requiere_justificacion(dif_cierre)
+if hay_justif:
+    st.error(
+        f"⚠️ Este Cierre **no cuadra** con la Apertura de este corte: {'faltan' if dif_cierre < 0 else 'sobran'} "
+        f"**S/ {abs(dif_cierre):,.2f}**. Antes de guardar tienes que justificarlo (es obligatorio)."
+    )
+    justif_recontado = st.checkbox("✅ Recontré todo el efectivo y la tarjeta", key=f"justif_recont_{v}")
+    justif_causa = (
+        st.selectbox(
+            "¿Por qué crees que no cuadra?", sh.CAUSAS_DIFERENCIA, index=None, placeholder="Elige la causa",
+            key=f"justif_causa_{v}",
+        )
+        or ""
+    )
+    if justif_causa == sh.CAUSA_MOVIMIENTO:
+        justif_autorizo = st.text_input("Nombre de quien autorizó el retiro o ingreso", key=f"justif_aut_{v}")
+    justif_detalle = st.text_area(
+        "Explica qué pasó",
+        placeholder="Ej: retiré S/ 200 para depositar en el banco; me lo pidió el administrador",
+        key=f"justif_det_{v}",
+    )
+_detalle_justif = (
+    sh.texto_detalle_justificacion(justif_detalle, justif_autorizo if justif_causa == sh.CAUSA_MOVIMIENTO else "")
+    if hay_justif
+    else ""
+)
+
 num_operaciones = None
 foto_voucher_saldo_inicial_tarjeta = None
 foto_voucher_saldo_final_tarjeta = None
@@ -418,6 +456,11 @@ if enviado:
                     f"El corte lo abrió {nombre_apertura}. Si va a cerrar otra "
                     f"persona, escribe el motivo (o usa el botón «Usar «{nombre_apertura}»»)."
                 )
+
+    if hay_justif:
+        errores.extend(
+            sh.validar_justificacion(dif_cierre, justif_recontado, justif_causa, justif_detalle, justif_autorizo)
+        )
 
     if errores:
         for error_texto in errores:
@@ -580,6 +623,9 @@ def _dialogo_confirmar_registro():
         )
         _linea_meta = f"- **Meta del turno:** {_res_meta['meta']} · {_estado_meta}"
 
+    _linea_justif = (
+        f"- **Diferencia justificada:** S/ {dif_cierre:+,.2f} · {justif_causa} — {_detalle_justif}" if hay_justif else ""
+    )
     st.write(f"Vas a guardar un registro de **{tipo}** del turno **{turno}** en **{local}**:")
     st.markdown(
         f"""
@@ -590,6 +636,7 @@ def _dialogo_confirmar_registro():
 {f"- **N° de operaciones:** {num_operaciones}" if tipo == "Cierre" else ""}
 {_linea_meta}
 - **Observaciones:** {observaciones.strip()}
+{_linea_justif}
 """
     )
 
@@ -666,8 +713,19 @@ def _dialogo_confirmar_registro():
                     "motivo_cierre_otro_nombre": (
                         motivo_cierre_otro_nombre.strip() if tipo == "Cierre" else ""
                     ),
+                    "causa_diferencia": justif_causa if hay_justif else "",
+                    "detalle_diferencia": _detalle_justif,
+                    "recontado": "Sí" if (hay_justif and justif_recontado) else "",
+                    "dif_al_cerrar": dif_cierre if dif_cierre is not None else "",
                 }
                 sh.guardar_registro(datos)
+        except sh.JustificacionRequerida as error:
+            # El servidor vio algo distinto a lo que mostraba la pantalla (por ejemplo, otra persona abrio un corte
+            # mientras tanto): se vuelve a mirar y se pide lo que falta.
+            st.session_state["confirmar_registro"] = False
+            sh.get_registros_df.clear()
+            st.error(str(error))
+            st.stop()
         except sh.SecuenciaInvalida as error:
             # Otra persona registro algo en este turno entre que abriste el
             # formulario y le diste a guardar (o el "Tipo" quedo mal). No es

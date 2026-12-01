@@ -29,6 +29,7 @@ de la app lo usa como sh.calcular_cortes(...), sh.resumen_turnos(...), etc.
 from __future__ import annotations
 
 import difflib
+import re
 import unicodedata
 
 import pandas as pd
@@ -146,6 +147,11 @@ def _fila_corte(contexto: dict, numero: int, apertura, cierre, estado_forzado) -
         partes_obs.append(f"Apertura: {obs_apertura}")
     if obs_cierre:
         partes_obs.append(f"Cierre: {obs_cierre}")
+    # La causa que escribio quien cerro cuando el corte no cuadraba (ver justificacion obligatoria, mas abajo).
+    causa_cierre = _una_linea(cierre.get("causa_diferencia", "")) if cierre is not None else ""
+    if causa_cierre:
+        detalle_cierre = _una_linea(cierre.get("detalle_diferencia", ""))
+        partes_obs.append(f"Causa: {causa_cierre}" + (f" — {detalle_cierre}" if detalle_cierre else ""))
     observaciones = " | ".join(partes_obs)
 
     if pd.notna(ap_total) and pd.notna(ci_total):
@@ -1425,3 +1431,74 @@ def texto_alerta_incidencia(d: dict, previas: int = 0, enlace: str = "") -> str:
     lineas.append(f"⏱ Hay que tomarlo en {texto_espera(MINUTOS_PARA_TOMAR.get(grav, 120))}.")
     lineas.append("Atiéndelo en Dashboard → 🛠️ Soporte." + (f"\n{enlace}" if enlace else ""))
     return "\n".join(lineas)
+
+
+# ---------------------------------------------------------------------
+# Justificacion OBLIGATORIA de una diferencia al CERRAR.
+#
+# Si al cerrar un corte la caja no cuadra con su Apertura (mas de UMBRAL_VERDE), quien cierra no puede guardar sin:
+#   1) confirmar que RECONTO todo el efectivo y la tarjeta,
+#   2) elegir la CAUSA, y explicar que paso (una frase, no una letra),
+#   3) si fue un retiro o ingreso de efectivo, el NOMBRE de quien lo autorizo.
+# La regla se valida en la pagina (para guiar) y tambien al guardar (para que nadie la salte). La causa queda en el Cierre
+# y viaja a la alerta de Telegram, al Dashboard y al reporte PDF: administracion llega con la version del cajero.
+# ---------------------------------------------------------------------
+CAUSA_MOVIMIENTO = "Retiro o ingreso de efectivo"
+CAUSAS_DIFERENCIA = [
+    CAUSA_MOVIMIENTO,
+    "Error de conteo o de registro",
+    "Vuelto o pago mal dado a un cliente",
+    "Billete falso o dañado",
+    "Operación pendiente o devuelta",
+    "No sé qué pasó",
+]
+MIN_CARACTERES_DETALLE = 10
+
+
+def requiere_justificacion(diferencia) -> bool:
+    """True si la diferencia (Cierre - Apertura) es 'roja': mas de UMBRAL_VERDE en cualquier sentido."""
+    try:
+        d = float(diferencia)
+    except (TypeError, ValueError):
+        return False
+    return d == d and abs(d) > UMBRAL_VERDE
+
+
+def _una_linea(texto) -> str:
+    """Una sola linea, sin el separador ' | ' (con el que se juntan las observaciones)."""
+    if texto is None or (isinstance(texto, float) and pd.isna(texto)):
+        return ""
+    return " ".join(str(texto).replace("|", "/").split())
+
+
+def texto_detalle_justificacion(detalle, autorizo="") -> str:
+    """Lo que se guarda en 'detalle_diferencia': la explicacion y, si hubo, 'quien autorizo'."""
+    base = _una_linea(detalle)
+    quien = _una_linea(autorizo)
+    return f"{base} (autorizó: {quien})" if quien else base
+
+
+def validar_justificacion(diferencia, recontado, causa, detalle, autorizo=None) -> list[str]:
+    """Lo que falta para poder guardar el Cierre ([] = todo en orden, o no hace falta justificar). `autorizo` es el nombre
+    escrito; si es None (al guardar, con lo ya armado) se busca dentro del detalle: 'texto (autorizó: Nombre)'."""
+    if not requiere_justificacion(diferencia):
+        return []
+    errores = []
+    if not recontado:
+        errores.append("Marca que recontaste todo el efectivo y la tarjeta antes de guardar.")
+    causa = str(causa or "").strip()
+    if causa not in CAUSAS_DIFERENCIA:
+        errores.append("Elige la causa de la diferencia.")
+    texto = _una_linea(detalle)
+    cuerpo = re.sub(r"\(autorizó:[^)]*\)", "", texto).strip()
+    if len(cuerpo) < MIN_CARACTERES_DETALLE:
+        errores.append(f"Explica qué pasó (al menos {MIN_CARACTERES_DETALLE} letras): una frase, no una palabra.")
+    if causa == CAUSA_MOVIMIENTO:
+        if autorizo is None:
+            m = re.search(r"autorizó:\s*([^)]+)\)", texto)
+            quien = m.group(1).strip() if m else ""
+        else:
+            quien = _una_linea(autorizo)
+        if not quien:
+            errores.append("Escribe el nombre de quien autorizó el retiro o ingreso de efectivo.")
+    return errores

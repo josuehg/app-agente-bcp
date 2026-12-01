@@ -104,6 +104,12 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     incidencias_previas,
     reincidencias,
     texto_alerta_incidencia,
+    CAUSA_MOVIMIENTO,
+    CAUSAS_DIFERENCIA,
+    MIN_CARACTERES_DETALLE,
+    requiere_justificacion,
+    validar_justificacion,
+    texto_detalle_justificacion,
 )
 
 # Los "scopes" son los permisos que le pedimos a Google. Sin el permiso
@@ -238,6 +244,13 @@ COLUMNAS_REGISTROS = [
     # Solo se llena en un Cierre cuando lo registra una persona distinta a
     # la que abrio ese corte: el motivo que escribio para justificarlo.
     "motivo_cierre_otro_nombre",
+    # Justificacion OBLIGATORIA cuando el Cierre no cuadra con su Apertura (ver cuadre.validar_justificacion):
+    # la causa elegida, lo que explico (y quien autorizo un retiro/ingreso), si recontó, y la diferencia
+    # que vio al cerrar (Cierre - Apertura).
+    "causa_diferencia",
+    "detalle_diferencia",
+    "recontado",
+    "dif_al_cerrar",
 ]
 
 # (etiqueta a mostrar, nombre de columna, valor en soles de esa denominacion)
@@ -820,6 +833,18 @@ class SecuenciaInvalida(Exception):
     """
 
 
+class JustificacionRequerida(Exception):
+    """Un Cierre no cuadra con su Apertura y falta la justificacion (recuento, causa, explicacion...). La pagina de
+    Registro la muestra tal cual."""
+
+
+def _a_numero(valor):
+    try:
+        return float(str(valor).replace(",", "").strip())
+    except ValueError:
+        return None
+
+
 def _leer_registros_crudos() -> list[dict]:
     """Lee la hoja 'Registros' SIN cache (todo como texto). Una sola lectura."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_REGISTROS, COLUMNAS_REGISTROS)
@@ -896,6 +921,17 @@ def estado_turno_df(df: pd.DataFrame, local: str, fecha: str, turno: str) -> dic
     return {"abierto": False, "apertura_abierta": None, "ultimo_tipo": "Cierre"}
 
 
+def apertura_abierta_df(df: pd.DataFrame, local: str, fecha, turno: str):
+    """La fila de la Apertura que el Cierre de ahora va a cerrar (el ultimo registro del turno, si es una Apertura),
+    o None. Se calcula sobre el DataFrame ya leido: no gasta lecturas de Google."""
+    if df is None or df.empty:
+        return None
+    sub = df[(df["local"] == local) & (df["fecha"] == fecha) & (df["turno"] == turno)].sort_values("timestamp")
+    if sub.empty or str(sub.iloc[-1]["tipo"]).strip() != "Apertura":
+        return None
+    return sub.iloc[-1]
+
+
 @st.cache_data(ttl=15, show_spinner=False)
 def estado_turno_cache(local: str, fecha: str, turno: str) -> dict:
     """Igual que estado_turno pero cacheado 15 s. Se usa solo para las
@@ -905,7 +941,7 @@ def estado_turno_cache(local: str, fecha: str, turno: str) -> dict:
     return estado_turno(local, fecha, turno)
 
 
-def guardar_registro(datos: dict) -> None:
+def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
     """Agrega una fila nueva a la hoja 'Registros'.
 
     `datos` debe traer las llaves de COLUMNAS_REGISTROS que apliquen;
@@ -919,10 +955,8 @@ def guardar_registro(datos: dict) -> None:
     """
     tipo = str(datos.get("tipo", "")).strip()
     todas = _leer_registros_crudos()  # UNA lectura fresca: sirve para validar y para la alerta
-    estado = estado_turno(
-        datos["local"], datos["fecha"], datos["turno"],
-        _del_turno(todas, datos["local"], datos["fecha"], datos["turno"]),
-    )
+    filas_turno = _del_turno(todas, datos["local"], datos["fecha"], datos["turno"])
+    estado = estado_turno(datos["local"], datos["fecha"], datos["turno"], filas_turno)
 
     if tipo == "Apertura" and estado["abierto"]:
         ab = estado["apertura_abierta"]
@@ -936,6 +970,27 @@ def guardar_registro(datos: dict) -> None:
             "Este turno no tiene una Apertura abierta para cerrar. "
             "Primero hay que registrar la Apertura."
         )
+
+    if tipo == "Cierre":
+        # Un Cierre que no cuadra con SU Apertura (la que esta abierta ahora) no se guarda sin justificar. Se valida AQUI,
+        # con la lectura fresca, aunque la pagina ya lo haya pedido: asi no se puede saltar.
+        datos = dict(datos)
+        ap_total = _a_numero(filas_turno[-1].get("total")) if filas_turno else None
+        ci_total = _a_numero(datos.get("total"))
+        if ap_total is not None and ci_total is not None:
+            dif = round(ci_total - ap_total, 2)
+            datos["dif_al_cerrar"] = dif
+            if requiere_justificacion(dif):
+                if exigir_justificacion:
+                    errores = validar_justificacion(
+                        dif, str(datos.get("recontado", "")).strip() == "Sí",
+                        datos.get("causa_diferencia"), datos.get("detalle_diferencia"),
+                    )
+                    if errores:
+                        raise JustificacionRequerida(" ".join(errores))
+            else:  # cuadra: no se guarda una causa suelta de un intento anterior
+                for campo in ("causa_diferencia", "detalle_diferencia", "recontado"):
+                    datos[campo] = ""
 
     ws = _get_or_create_worksheet(NOMBRE_HOJA_REGISTROS, COLUMNAS_REGISTROS)
     fila = [datos.get(col, "") for col in COLUMNAS_REGISTROS]
@@ -1064,7 +1119,7 @@ def calcular_saltos_cache(df: pd.DataFrame) -> pd.DataFrame:
 def _tipar_registros(df: pd.DataFrame) -> pd.DataFrame:
     """Fechas, numeros y totales recalculados: igual que se ven en el Dashboard."""
     columnas_denom = [col for _, col, _ in DENOMINACIONES]
-    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", *columnas_denom}
+    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", "dif_al_cerrar", *columnas_denom}
     df = _texto_seguro(df, numericas | {"fecha", "timestamp"})
     df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
     df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
