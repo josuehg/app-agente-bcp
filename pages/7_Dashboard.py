@@ -46,6 +46,12 @@ if pin_configurado:
 # ---------------------------------------------------------------------
 # Datos
 # ---------------------------------------------------------------------
+# Las hojas se leen todas A LA VEZ (si lo recordado caduco, una tras otra eran 11 lecturas seguidas).
+sh.precalentar(
+    sh.get_registros_df, sh.get_config_df, sh.get_ajustes_df, sh.get_solicitudes_df, sh.get_incidencias_df,
+    sh.get_encuestas_df, sh.get_notas_df, sh.get_personal_df, sh.get_conformidades_df, sh.get_notas_sin_local_df,
+    sh.get_soporte_contacto,
+)
 df = sh.get_registros_df()
 config_df = sh.get_config_df()
 try:
@@ -63,6 +69,10 @@ if df.empty:
 
 # --- Filtros ---
 with st.sidebar:
+    if st.button("🔄 Actualizar datos", key="actualizar_datos", width="stretch",
+                 help="Vuelve a leer todo de Google Sheets ahora. Úsalo si editaste algo a mano en la hoja: la app recuerda los datos 10 minutos."):
+        sh.limpiar_datos()
+        st.rerun()
     st.header("Filtros")
     locales_sel = st.multiselect(
         "Locales", options=sorted(df["local"].unique()), default=list(df["local"].unique())

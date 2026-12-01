@@ -117,9 +117,9 @@ NOMBRE_HOJA_REGISTROS = "Registros"
 
 # Cuanto se recuerdan las lecturas de las hojas de datos (registros, personal, notas, encuestas, ajustes,
 # solicitudes, conformidades). Cada escritura que hace la app borra el recuerdo correspondiente, asi que lo
-# unico que tarda hasta 2 minutos en verse es lo que se edite a mano en el Google Sheet. Menos lecturas =
+# unico que tarda hasta 10 minutos en verse (o nada, con el boton «Actualizar datos» del Dashboard) es lo que se edite a mano en el Google Sheet. Menos lecturas =
 # paginas mas rapidas y menos riesgo de pasar el limite de Google (60 lecturas por minuto).
-TTL_DATOS = 120
+TTL_DATOS = 600
 NOMBRE_HOJA_CONFIG = "Config"
 
 # ---------------------------------------------------------------------
@@ -2113,3 +2113,60 @@ def get_soporte_contacto() -> str:
 def guardar_soporte_contacto(texto: str) -> None:
     guardar_estado_bot("soporte_contacto", texto.strip(), unico=True)
     get_soporte_contacto.clear()
+
+
+# ---------------------------------------------------------------------
+# Velocidad: leer varias hojas a la vez y poder borrar lo que la app recuerda
+# ---------------------------------------------------------------------
+_ULTIMA_PRECARGA = 0.0  # cuando se precalentaron las hojas por ultima vez (en este proceso)
+
+
+def precalentar(*lectores, forzar: bool = False) -> None:
+    """Llama a varias funciones de lectura (get_registros_df, get_config_df...) AL MISMO TIEMPO, para que queden en memoria.
+    Cuando lo recordado caduca, la pagina leia cada hoja de Google una tras otra (11 lecturas seguidas: de 6 a 8 segundos);
+    asi la espera es la de la hoja mas lenta. Si una falla se ignora aqui: cuando la pagina la use de verdad, el error
+    saldra como siempre.
+
+    Solo actua cuando lo recordado esta por caducar o ya caduco: con todo en memoria no hace nada (pedir una tabla recordada
+    tambien cuesta, porque se copia). `forzar=True` lo hace siempre."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    global _ULTIMA_PRECARGA
+    if not lectores:
+        return
+    if not forzar and time.time() - _ULTIMA_PRECARGA < TTL_DATOS - 30:
+        return
+    try:
+        from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+
+        ctx = get_script_run_ctx()
+    except Exception:
+        ctx, add_script_run_ctx = None, None
+
+    def _iniciar():
+        if ctx is not None and add_script_run_ctx is not None:
+            add_script_run_ctx(threading.current_thread(), ctx)
+
+    def _leer(lector):
+        try:
+            lector()
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=min(8, len(lectores)), initializer=_iniciar) as pool:
+        list(pool.map(_leer, lectores))
+    _ULTIMA_PRECARGA = time.time()
+
+
+def limpiar_datos() -> None:
+    """Borra todo lo que la app recuerda de las hojas (lecturas y calculos): la proxima pantalla lee Google de nuevo. Sirve
+    para ver YA lo que se edito a mano en el Google Sheet."""
+    global _ULTIMA_PRECARGA
+    _ULTIMA_PRECARGA = 0.0
+    for nombre, funcion in list(globals().items()):
+        if nombre.startswith(("get_", "calcular_")) and callable(getattr(funcion, "clear", None)):
+            try:
+                funcion.clear()
+            except Exception:
+                pass
