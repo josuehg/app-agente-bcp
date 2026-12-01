@@ -1301,6 +1301,20 @@ def get_notas_df() -> pd.DataFrame:
     return df
 
 
+# Las notas que BCP manda por correo las carga solo un script dentro del Google del dueno (apps_script/): quedan en
+# la hoja Notas con cargado_por "Correo BCP...". Un terminal que no coincide con ningun local queda en NotasSinLocal.
+CARGADO_POR_CORREO = "Correo BCP"
+NOMBRE_HOJA_NOTAS_SIN_LOCAL = "NotasSinLocal"
+COLUMNAS_NOTAS_SIN_LOCAL = ["timestamp", "terminal", "mes", "tipo", "nota", "fecha_corte"]
+
+
+@st.cache_data(ttl=TTL_DATOS, show_spinner=False)
+def get_notas_sin_local_df() -> pd.DataFrame:
+    ws = _get_or_create_worksheet(NOMBRE_HOJA_NOTAS_SIN_LOCAL, COLUMNAS_NOTAS_SIN_LOCAL)
+    df = pd.DataFrame(ws.get_all_records(numericise_ignore=["all"]), columns=COLUMNAS_NOTAS_SIN_LOCAL)
+    return df.fillna("").astype(str)
+
+
 # ---------------------------------------------------------------------
 # Respaldo de los datos
 # ---------------------------------------------------------------------

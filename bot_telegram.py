@@ -302,6 +302,7 @@ def atender(token: str, update: dict) -> None:
 # ---------------------------------------------------------------------
 REVISION_TURNOS_CADA = 900  # segundos (15 min)
 REVISION_INCIDENCIAS_CADA = 300  # segundos (5 min): el plazo mas corto es de 15 min
+REVISION_NOTAS_CADA = 600  # segundos (10 min): las notas del correo no corren prisa
 
 
 def enviar_a_todos(token: str, texto: str) -> None:
@@ -427,6 +428,7 @@ class Programador:
         self.proximo_intento_final = 0.0
         self.proxima_revision_incidencias = 0.0
         self.proximo_intento_pdf = 0.0
+        self.proxima_revision_notas = 0.0
 
     def _cargar(self) -> None:
         try:
@@ -449,6 +451,7 @@ class Programador:
         self._turnos(ahora)
         self._incidencias(ahora)
         self._pdf_diferencias(ahora)
+        self._notas_correo(ahora)
 
     def _resumen(self, ahora) -> None:
         minutos = hora_resumen()
@@ -556,6 +559,28 @@ class Programador:
         except Exception as e:
             log(f"PDF de diferencias: {type(e).__name__}: {e}")
             self.proximo_intento_pdf = time.time() + 600
+
+    def _notas_correo(self, ahora) -> None:
+        """Avisa cuando el script del correo (apps_script/) cargo notas NPS nuevas o cambiadas en la hoja Notas, o
+        dejo un terminal sin asignar. La marca de lo ya avisado es la hora de la ultima nota (hoja Bot)."""
+        if time.time() < self.proxima_revision_notas:
+            return
+        self.proxima_revision_notas = time.time() + REVISION_NOTAS_CADA
+        try:
+            notas, sin_local = _fresco(sh.get_notas_df), _fresco(sh.get_notas_sin_local_df)
+            marca = (self.estado.get("ultima_nota_correo") or [""])[-1]
+            del_correo = notas[notas["cargado_por"].astype(str).str.startswith(sh.CARGADO_POR_CORREO)] if not notas.empty else notas
+            nuevas = del_correo[del_correo["timestamp"].astype(str) > marca] if not del_correo.empty else del_correo
+            sin = sin_local[sin_local["timestamp"].astype(str) > marca] if not sin_local.empty else sin_local
+            if nuevas.empty and sin.empty:
+                return
+            enviar_a_todos(self.token, rp.texto_notas_correo(nuevas, sin))
+            ultima = max(list(nuevas["timestamp"].astype(str)) + list(sin["timestamp"].astype(str)))
+            sh.guardar_estado_bot("ultima_nota_correo", ultima, unico=True)
+            self.estado["ultima_nota_correo"] = [ultima]
+            log(f"notas del correo avisadas ({len(nuevas)} nota(s), {len(sin)} sin local)")
+        except Exception as e:
+            log(f"notas del correo: {type(e).__name__}: {e}")
 
     def _incidencias(self, ahora) -> None:
         """Recuerda las incidencias que nadie tomo a tiempo o que siguen sin resolverse (ver

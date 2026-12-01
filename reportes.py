@@ -468,6 +468,45 @@ def texto_recordatorio_incidencia(i: dict) -> str:
 
 
 # ---------------------------------------------------------------------
+# Aviso cuando el script del correo carga notas NPS nuevas
+# ---------------------------------------------------------------------
+def _mes_texto(mes) -> str:
+    anio, _, m = str(mes).partition("-")
+    try:
+        return f"{_MESES[int(m) - 1]} {anio}"
+    except (ValueError, IndexError):
+        return str(mes)
+
+
+def texto_notas_correo(nuevas: pd.DataFrame, sin_local: pd.DataFrame | None = None) -> str:
+    """Lo que el bot avisa cuando el correo de BCP trajo notas nuevas o cambiadas (HTML, un dato por linea)."""
+    lineas = ["📬 <b>Notas NPS cargadas del correo de BCP</b>"]
+    if nuevas is not None and not nuevas.empty:
+        for local, g in nuevas.sort_values(["local", "mes", "tipo"]).groupby("local", sort=True):
+            lineas += ["", f"🏪 <b>{esc(local)}</b>"]
+            for _, r in g.iterrows():
+                nota = float(r["nota"])
+                if str(r["tipo"]).strip().lower() == "parcial":
+                    en_camino = estado_parcial(nota) == "En camino"
+                    al = f" (al {esc(r['fecha_corte'])})" if str(r["fecha_corte"]).strip() else ""
+                    lineas.append(
+                        f"   {'📈' if en_camino else '⚠️'} Parcial {_mes_texto(r['mes'])}{al}: {nota:g} · "
+                        + ("en camino" if en_camino else "<b>EN RIESGO</b>")
+                    )
+                else:
+                    aprobada = estado_nota(nota) == "Aprobado"
+                    lineas.append(
+                        f"   {'✅' if aprobada else '❌'} Final {_mes_texto(r['mes'])}: {nota:g} · "
+                        + ("aprobada" if aprobada else "<b>NO aprobada</b>")
+                    )
+    if sin_local is not None and not sin_local.empty:
+        lineas += ["", "⚠️ <b>No pude asignar a ningún local</b> (revisa la hoja NotasSinLocal):"]
+        for term in sorted(set(sin_local["terminal"].astype(str))):
+            lineas.append(f"   📟 Terminal {esc(term)}")
+    return "\n".join(lineas)
+
+
+# ---------------------------------------------------------------------
 # /diferencias: cortes y saltos (entre cierres) con diferencia grande
 # ---------------------------------------------------------------------
 def reporte_diferencias(registros: pd.DataFrame, hoy: date, dias: int = 7, umbral: float = UMBRAL_ALERTA_DIFERENCIA,

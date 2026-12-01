@@ -4,3 +4,5 @@ __pycache__/
 # El secrets.toml REAL nunca va a GitHub (solo se sube secrets.toml.example).
 .streamlit/secrets.toml
 *.json
+# Excepcion: el manifiesto del script de Apps Script (permisos que pide, sin secretos) SI se sube.
+!apps_script/appsscript.json

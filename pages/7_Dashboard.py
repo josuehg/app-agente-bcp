@@ -1090,8 +1090,19 @@ with tab_incentivos:
     st.caption(
         "Una nota **Parcial** (avance del mes que te da BCP) solo informa al personal: no habilita "
         "pagos. La **Final** (al cerrar el mes) es la que decide el incentivo. Cargar de nuevo el "
-        "mismo mes y local reemplaza la anterior del mismo tipo."
+        "mismo mes y local reemplaza la anterior del mismo tipo. Si instalaste el script del correo "
+        "(carpeta apps_script, ver LEEME.md), las notas que manda BCP se cargan solas y aparecen abajo como «Correo BCP»."
     )
+    try:
+        _notas_sin_local = sh.get_notas_sin_local_df()
+    except Exception:
+        _notas_sin_local = None
+    if _notas_sin_local is not None and not _notas_sin_local.empty:
+        st.warning(
+            "📬 Hay notas del correo de BCP de un **terminal que no coincide con ningún local** (el nombre del local debe "
+            "terminar en -H más los 4 últimos dígitos del terminal). Corrige el nombre en la hoja Config o carga la nota a mano:"
+        )
+        st.dataframe(sh.arrow_safe(_notas_sin_local), width="stretch", hide_index=True)
     with st.form("form_nota_local", clear_on_submit=True):
         n1, n2, n3 = st.columns(3)
         tipo_nota = n1.selectbox("Tipo", ["Final", "Parcial"])
