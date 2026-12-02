@@ -268,9 +268,10 @@ def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
     persona = candidatos[0]
     desde, hasta, titulo = inf.periodo_informe(clave, hoy)
     tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
-    pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None))
+    entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta)
+    pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas)
     nombre_pdf = f"hoja_{rp._clave(persona).replace(' ', '_')}_{desde:%Y%m%d}_{hasta:%Y%m%d}.pdf"
-    return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla))
+    return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla, entregas))
 
 
 def _diferencias_por_dia(argumento: str, hoy) -> str:

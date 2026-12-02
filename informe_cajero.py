@@ -115,6 +115,45 @@ def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, 
     return pd.DataFrame(filas, columns=COLUMNAS_HOJA).sort_values(["fecha", "hora_apertura", "local"], kind="stable").reset_index(drop=True)
 
 
+COLUMNAS_ENTREGAS = [
+    "fecha_cierre", "local", "turno_cierre", "hora_cierre", "nombre_cierre", "cierre", "fecha_apertura", "turno_apertura",
+    "hora_apertura", "nombre_apertura", "apertura", "diferencia", "a_cargo", "rol", "estado",
+]
+
+
+def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date) -> pd.DataFrame:
+    """Las ENTREGAS DE CAJA con diferencia (de mas de S/ UMBRAL_VERDE) entre el Cierre de un turno y la siguiente Apertura en las que
+    `persona` cerro (le toca a ella) o abrio (recibio la caja; la diferencia es de quien cerro). Por la fecha del Cierre."""
+    vacia = pd.DataFrame(columns=COLUMNAS_ENTREGAS)
+    if registros is None or registros.empty or not str(persona).strip():
+        return vacia
+    quien = _n(persona)
+    reg = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
+    _, saltos = marcar_autorizados(calcular_cortes(reg, ["local", "fecha", "turno"]), calcular_saltos(registros), ajustes)
+    if saltos is None or saltos.empty:
+        return vacia
+    filas = []
+    for _, s in saltos.iterrows():
+        d = s["diferencia"]
+        if pd.isna(d) or abs(float(d)) <= UMBRAL_VERDE or not (desde <= s["fecha_cierre"] <= hasta):
+            continue
+        cerro, abrio = _n(s["nombre_cierre"]) == quien, _n(s["nombre_apertura"]) == quien
+        if not (cerro or abrio):
+            continue
+        cierra = str(s["nombre_cierre"] or "").strip() or "—"
+        filas.append({
+            "fecha_cierre": s["fecha_cierre"], "local": s["local"], "turno_cierre": s["turno_cierre"], "hora_cierre": str(s["hora_cierre"] or ""),
+            "nombre_cierre": cierra, "cierre": s["cierre"], "fecha_apertura": s["fecha_apertura"], "turno_apertura": s["turno_apertura"],
+            "hora_apertura": str(s["hora_apertura"] or ""), "nombre_apertura": str(s["nombre_apertura"] or "").strip() or "—",
+            "apertura": s["apertura"], "diferencia": float(d), "a_cargo": cierra,
+            "rol": "Cerró: a su cargo" if cerro else f"Recibió la caja: a cargo de {cierra}",
+            "estado": AUTORIZADA if bool(s["_autorizado"]) else PENDIENTE,
+        })
+    if not filas:
+        return vacia
+    return pd.DataFrame(filas, columns=COLUMNAS_ENTREGAS).sort_values(["fecha_cierre", "hora_cierre", "local"], kind="stable").reset_index(drop=True)
+
+
 def totales_hoja(tabla: pd.DataFrame) -> dict:
     """Dias y turnos trabajados, operaciones y las diferencias de mas de S/ UMBRAL_VERDE: pendientes (faltantes y sobrantes)
     y ya autorizadas."""
@@ -134,13 +173,14 @@ def totales_hoja(tabla: pd.DataFrame) -> dict:
     return t
 
 
-def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame) -> str:
+def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas: pd.DataFrame | None = None) -> str:
     """El texto corto (HTML de Telegram, un dato por linea) que acompana al PDF cuando lo manda el bot."""
     import html
 
     t = totales_hoja(tabla)
     lineas = [f"📄 <b>Hoja de control de caja</b> — {html.escape(persona)}", f"📅 {html.escape(titulo_periodo)}"]
-    if not t["turnos"]:
+    n_ent = 0 if entregas is None else int(len(entregas))
+    if not t["turnos"] and not n_ent:
         return "\n".join(lineas + ["ℹ️ No tiene turnos en este periodo."])
     lineas += [f"🗓️ Días trabajados: {t['dias']} · Turnos: {t['turnos']}", f"🔢 Operaciones: {t['operaciones']:,}"]
     if t["pendientes"]:
@@ -149,11 +189,13 @@ def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame) -> str:
         lineas.append("✅ Sin diferencias pendientes")
     if t["autorizadas"]:
         lineas.append(f"🔷 Autorizadas: {t['autorizadas']}")
+    if n_ent:
+        lineas.append(f"🔁 Entregas de caja con diferencia (del Cierre a la siguiente Apertura): {n_ent}")
     return "\n".join(lineas)
 
 
 def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: dt.date, titulo_periodo: str,
-                     generado: dt.datetime) -> bytes:
+                     generado: dt.datetime, entregas: pd.DataFrame | None = None) -> bytes:
     """El PDF (horizontal, A4) para imprimir y firmar. `tabla` viene de hoja_cajero()."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
@@ -195,7 +237,8 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
     pdf.ln(2)
 
     t = totales_hoja(tabla)
-    if tabla is None or tabla.empty:
+    entregas = pd.DataFrame(columns=COLUMNAS_ENTREGAS) if entregas is None else entregas
+    if (tabla is None or tabla.empty) and entregas.empty:
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(*GRIS)
         pdf.cell(0, 8, _t("No hay turnos de este cajero en el periodo."), new_x="LMARGIN", new_y="NEXT")
@@ -242,6 +285,42 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
             resumen += f" (faltantes S/ {_soles(t['faltantes'])}, sobrantes S/ {_soles(t['sobrantes'])})"
         resumen += f"   ·   Autorizadas: {t['autorizadas']}"
         pdf.cell(0, 5, _t(resumen), new_x="LMARGIN", new_y="NEXT")
+
+    # --- entregas de caja con diferencia (del Cierre de un turno a la siguiente Apertura)
+    if tabla is not None and not tabla.empty or not entregas.empty:
+        if pdf.will_page_break(30):
+            pdf.add_page()
+        pdf.ln(4)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(*AZUL)
+        pdf.cell(0, 6, _t("Entregas de caja con diferencia (del Cierre de un turno a la siguiente Apertura)"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(0, 0, 0)
+        if entregas.empty:
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_text_color(*VERDE)
+            pdf.cell(0, 5, _t("Sin diferencias en las entregas de caja de este periodo."), new_x="LMARGIN", new_y="NEXT")
+        else:
+            pdf.set_font("Helvetica", "", 8)
+            with pdf.table(
+                col_widths=(20, 24, 50, 21, 50, 21, 18, 45, 24),
+                text_align=("LEFT", "LEFT", "LEFT", "RIGHT", "LEFT", "RIGHT", "RIGHT", "LEFT", "CENTER"),
+                headings_style=ENCABEZADO, line_height=4.6,
+            ) as tabla_ent:
+                fila = tabla_ent.row()
+                for h in ("Día del cierre", "Local", "Cierre (turno, hora, quién)", "Cierre S/", "Siguiente apertura (día, hora, quién)",
+                          "Apertura S/", "Dif. S/", "A cargo de", "Estado"):
+                    fila.cell(h)
+                for _, r in entregas.iterrows():
+                    fila = tabla_ent.row()
+                    fila.cell(f"{_DIAS[r['fecha_cierre'].weekday()]} {r['fecha_cierre']:%d/%m}")
+                    fila.cell(_t(r["local"]))
+                    fila.cell(_t(f"{r['turno_cierre']} {r['hora_cierre']} · {r['nombre_cierre']}"))
+                    fila.cell(_soles(r["cierre"]) if pd.notna(r["cierre"]) else "-")
+                    fila.cell(_t(f"{r['fecha_apertura']:%d/%m} {r['hora_apertura']} · {r['nombre_apertura']}"))
+                    fila.cell(_soles(r["apertura"]) if pd.notna(r["apertura"]) else "-")
+                    fila.cell(_soles(r["diferencia"], True), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
+                    fila.cell(_t(r["a_cargo"] + ("" if r["rol"].startswith("Cerró") else " (no es suyo)")))
+                    fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
 
     # --- firmas (no se parten entre hojas)
     if pdf.will_page_break(48):

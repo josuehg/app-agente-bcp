@@ -2928,13 +2928,14 @@ with tab_cuadre:
                 return
             try:
                 _tab_h = informe_cajero.hoja_cajero(df, ajustes_df, _eleg_h, _dh, _hh)
-                _pdf_h = informe_cajero.generar_hoja_pdf(_tab_h, _eleg_h, _dh, _hh, _th, sh.ahora_local().replace(tzinfo=None))
+                _ent_h = informe_cajero.entregas_cajero(df, ajustes_df, _eleg_h, _dh, _hh)
+                _pdf_h = informe_cajero.generar_hoja_pdf(_tab_h, _eleg_h, _dh, _hh, _th, sh.ahora_local().replace(tzinfo=None), _ent_h)
             except Exception as error:
                 st.error(f"No se pudo armar la hoja: {error}")
                 return
-            if _tab_h.empty:
+            if _tab_h.empty and _ent_h.empty:
                 st.info("Este cajero no tiene turnos en el periodo.")
-            else:
+            if not _tab_h.empty:
                 _t_h = informe_cajero.totales_hoja(_tab_h)
                 _k1, _k2, _k3, _k4 = st.columns(4)
                 _k1.metric("Días / turnos", f"{_t_h['dias']} / {_t_h['turnos']}")
@@ -2949,6 +2950,20 @@ with tab_cuadre:
                 st.dataframe(
                     sh.arrow_safe(_vista_h), width="stretch", hide_index=True,
                     column_config={c: st.column_config.NumberColumn(format="%.2f") for c in ["Apertura (S/)", "Cierre (S/)", "Diferencia (S/)", "Entrega (S/)"]},
+                )
+            st.markdown("**🔁 Entregas de caja con diferencia (del Cierre a la siguiente Apertura)**")
+            if _ent_h.empty:
+                st.caption("Sin diferencias en las entregas de caja de este periodo. ✅")
+            else:
+                st.dataframe(
+                    sh.arrow_safe(_ent_h.rename(columns={
+                        "fecha_cierre": "Día del cierre", "local": "Local", "turno_cierre": "Turno cierre", "hora_cierre": "Hora cierre",
+                        "nombre_cierre": "Cerró", "cierre": "Cierre (S/)", "fecha_apertura": "Día apertura", "turno_apertura": "Turno apertura",
+                        "hora_apertura": "Hora apertura", "nombre_apertura": "Abrió", "apertura": "Apertura (S/)", "diferencia": "Diferencia (S/)",
+                        "a_cargo": "A cargo de", "rol": "Su papel", "estado": "Estado",
+                    })),
+                    width="stretch", hide_index=True,
+                    column_config={c: st.column_config.NumberColumn(format="%.2f") for c in ["Cierre (S/)", "Apertura (S/)", "Diferencia (S/)"]},
                 )
             st.download_button(
                 "⬇️ Descargar la hoja para firmar (PDF)", data=_pdf_h, mime="application/pdf", key="hoja_cajero_pdf",

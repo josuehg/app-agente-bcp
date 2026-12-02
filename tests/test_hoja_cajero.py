@@ -98,3 +98,45 @@ def test_hoja_en_el_bot_por_nombre_con_periodo_y_mensajes_de_error(monkeypatch):
     assert "hoja" in [c for c, _ in bot.COMANDOS_MENU]
     import reportes as rp
     assert "/hoja" in rp.AYUDA
+
+
+# ---------------------------------------------------------------------
+# Entregas de caja (del Cierre de un turno a la siguiente Apertura)
+# ---------------------------------------------------------------------
+def _entregas(persona, ajustes=None):
+    return ic.entregas_cajero(ti._registros(), ti._ajustes() if ajustes is None else ajustes, persona, D1, D2)
+
+
+def test_la_entrega_con_diferencia_sale_para_quien_cerro_y_para_quien_recibio():
+    pedro, ana = _entregas("Pedro"), _entregas("Ana")
+    assert list(pedro.columns) == ic.COLUMNAS_ENTREGAS and len(pedro) == 1 and len(ana) == 1
+    p = pedro.iloc[0]
+    assert (p["fecha_cierre"], p["local"], p["nombre_cierre"], p["nombre_apertura"], p["diferencia"]) == (dt.date(2026, 10, 17), "Colon", "Pedro", "Ana", -80.0)
+    assert (p["cierre"], p["apertura"], p["a_cargo"], p["rol"], p["estado"]) == (3480.0, 3400.0, "Pedro", "Cerró: a su cargo", ic.PENDIENTE)
+    assert ana.iloc[0]["rol"] == "Recibió la caja: a cargo de Pedro" and ana.iloc[0]["a_cargo"] == "Pedro"   # se le muestra, pero no es suyo
+    assert _entregas("Luis").empty and _entregas("Nadie").empty
+
+
+def test_la_entrega_autorizada_se_marca_y_solo_salen_las_de_mas_de_un_sol_y_del_periodo():
+    assert _entregas("Pedro", ti._ajustes(ti.AJ_ENTREGA)).iloc[0]["estado"] == ic.AUTORIZADA
+    assert ic.entregas_cajero(ti._registros(), None, "Pedro", dt.date(2026, 10, 18), D2).empty        # el cierre fue el 17
+    assert ic.entregas_cajero(pd.DataFrame(), None, "Pedro", D1, D2).empty
+
+
+def test_texto_y_pdf_incluyen_las_entregas_con_diferencia():
+    t, e = _hoja("Pedro"), _entregas("Pedro")
+    assert "Entregas de caja con diferencia" in ic.texto_hoja("Pedro", "Mes", t, e) and "Entregas de caja" not in ic.texto_hoja("Pedro", "Mes", t)
+    assert ic.generar_hoja_pdf(t, "Pedro", D1, D2, "Mes", dt.datetime(2026, 10, 18), e).startswith(b"%PDF")
+    # quien solo recibio la caja (sin turnos propios en el periodo) igual obtiene su hoja con la entrega
+    sin_turnos = ic.hoja_cajero(ti._registros(), None, "Ana", dt.date(2026, 10, 1), dt.date(2026, 10, 17))
+    assert sin_turnos.empty and "No tiene turnos" not in ic.texto_hoja("Ana", "x", sin_turnos, _entregas("Ana"))
+    assert ic.generar_hoja_pdf(sin_turnos, "Ana", D1, D2, "Mes", dt.datetime(2026, 10, 18), _entregas("Ana")).startswith(b"%PDF")
+
+
+def test_el_bot_manda_la_hoja_con_las_entregas(monkeypatch):
+    bot = ti._bot_con_datos(monkeypatch)
+    datos = [ti._registros(), ti._ajustes()]
+    monkeypatch.setattr(bot, "_fresco", lambda *lectores: datos[: len(lectores)])
+    doc = bot.procesar_mensaje(111, "/hoja ana", ["111"])
+    assert "Entregas de caja con diferencia" in doc.texto           # Ana recibio la caja con -80
+    assert "Entregas de caja con diferencia" not in bot.procesar_mensaje(111, "/hoja luis", ["111"]).texto
