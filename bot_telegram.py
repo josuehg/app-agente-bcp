@@ -51,6 +51,7 @@ COMANDOS_MENU = [
     ("solicitudes", "Pedidos de efectivo o saldo pendientes"),
     ("incidencias", "Fallas abiertas: internet, cargador, equipo"),
     ("diferencias", "Diferencias grandes sin autorizar"),
+    ("pendientes", "Diferencias abiertas, con botones para decidir"),
     ("patrones", "Quién acumula diferencias o repite montos"),
     ("pdfdif", "PDF con las diferencias de todas las sucursales"),
     ("difdia", "Diferencias por día y por cajero"),
@@ -225,6 +226,8 @@ def generar_respuesta(comando: str, argumento: str) -> str:
                 filtro.append(p)
         registros, ajustes = _fresco(sh.get_registros_df, sh.get_ajustes_df)
         return rp.reporte_patrones(registros, ajustes, hoy, dias, " ".join(filtro))
+    if comando == "pendientes":
+        return _pendientes(argumento, hoy)
     if comando == "pdfdif":
         return _pdf_diferencias(argumento, hoy)
     if comando == "difdia":
@@ -245,6 +248,78 @@ def generar_respuesta(comando: str, argumento: str) -> str:
             registros, hoy, dias, sh.umbral_alerta_diferencia(), " ".join(filtro), ajustes, todas
         )
     return "No conozco ese comando. Escribe /ayuda para ver los que hay."
+
+
+MAXIMO_PENDIENTES = 8  # tarjetas por comando: mas seria inundar el grupo
+
+
+class Tarjetas(NamedTuple):
+    """Respuesta de varios mensajes: un encabezado y una tarjeta por diferencia, cada una con sus botones."""
+    encabezado: str
+    items: list  # [(texto plano, botones o None)]
+
+
+def _pendientes(argumento: str, hoy) -> "Tarjetas | str":
+    """/pendientes [dias] [local o cajero]: las diferencias que siguen ABIERTAS (ni autorizadas ni rechazadas), cada una como la
+    alerta original y con sus botones Autorizar / Rechazar. Por defecto, los ultimos 7 dias."""
+    dias, filtro = 7, []
+    for p in argumento.split():
+        if p.isdigit():
+            dias = min(max(int(p), 1), 92)
+        else:
+            filtro.append(p)
+    registros, ajustes, auditoria = _fresco(sh.get_registros_df, sh.get_ajustes_df, sh.get_auditoria_df)
+    if registros is None or registros.empty:
+        return "📋 Todavía no hay registros."
+    umbral = sh.umbral_alerta_diferencia()
+    desde = hoy - dt.timedelta(days=dias - 1)
+    cortes, saltos = sh.marcar_autorizados(
+        sh.calcular_cortes(registros[registros["fecha"] >= desde], ["local", "fecha", "turno"]), sh.calcular_saltos(registros), ajustes
+    )
+    abiertas = sh.diferencias_abiertas(cortes, saltos, sh.rechazadas_de(auditoria), umbral)
+    abiertas = abiertas[(abiertas["fecha"] >= desde) & (abiertas["fecha"] <= hoy)]
+    texto = " ".join(filtro)
+    if texto and not abiertas.empty:
+        locales = rp.buscar_locales(texto, registros["local"].unique())
+        abiertas = (abiertas[abiertas["local"].isin(locales)] if locales
+                    else abiertas[abiertas["persona"].map(rp._clave).str.contains(rp._clave(texto), regex=False)])
+    periodo = f"últimos {dias} días" + (f" · {rp.esc(texto)}" if texto else "")
+    if abiertas.empty:
+        return f"✅ No hay diferencias abiertas de más de S/ {umbral:g} ({periodo})."
+    abiertas = abiertas.sort_values("momento", ascending=False, kind="stable")
+    con_botones = bool(sh.telegram_autorizadores())
+    items = []
+    for _, d in abiertas.head(MAXIMO_PENDIENTES).iterrows():
+        id_nuevo = d["id_cierre"]
+        if d["clase"] == sh.CLASE_ENTREGA:  # la alerta de una entrega nace con la Apertura siguiente
+            id_nuevo = saltos.loc[saltos["id_cierre"].astype(str) == d["id_cierre"], "id_apertura"].iloc[-1]
+        alertas = sh.alertas_de_registro(registros, id_nuevo, umbral)
+        if not alertas:
+            continue
+        cuerpo = sh.texto_alerta_diferencia(alertas[0])
+        caso = sh.caso_de_diferencia(registros, ajustes, d["clase"], d["id_cierre"])
+        if caso and abs(caso["restante"] - caso["diferencia"]) > 0.005:
+            cuerpo += f"\nℹ️ Parte ya está explicada: falta S/ {abs(caso['restante']):,.2f} (eso es lo que se autorizaría)."
+        items.append((cuerpo, sh.botones_de_diferencia(alertas[0]) if con_botones else None))
+    encabezado = f"📋 <b>Diferencias abiertas: {len(abiertas)}</b> (más de S/ {umbral:g}, {periodo})"
+    if len(abiertas) > MAXIMO_PENDIENTES:
+        encabezado += f"\nVan las {MAXIMO_PENDIENTES} más recientes; resuélvelas y vuelve a escribir /pendientes."
+    if not con_botones:
+        encabezado += "\n⚠️ Sin botones: falta configurar TELEGRAM_AUTORIZADORES."
+    return Tarjetas(encabezado, items)
+
+
+def enviar_tarjetas(token: str, chat_id, tarjetas: Tarjetas) -> None:
+    """El encabezado y luego una tarjeta por mensaje. Van en texto plano, igual que las alertas, porque al tocar un boton se
+    reescribe el texto del mensaje."""
+    enviar(token, chat_id, tarjetas.encabezado)
+    for texto, botones in tarjetas.items:
+        datos = {"chat_id": chat_id, "text": texto, "disable_web_page_preview": "true"}
+        if botones:
+            datos["reply_markup"] = json.dumps(botones)
+        _, error = llamar(token, "sendMessage", datos)
+        if error:
+            log(f"no se pudo enviar un pendiente a {chat_id}: {error}")
 
 
 def _grupo_de_texto(texto: str):
@@ -405,7 +480,9 @@ def atender(token: str, update: dict) -> None:
     respuesta = procesar_mensaje(
         chat_id, msg.get("text", ""), sh.telegram_chat_ids(), es_privado, NOMBRE_BOT, (msg.get("from") or {}).get("id")
     )
-    if isinstance(respuesta, Documento):
+    if isinstance(respuesta, Tarjetas):
+        enviar_tarjetas(token, chat_id, respuesta)
+    elif isinstance(respuesta, Documento):
         if not enviar_documento(token, chat_id, respuesta):
             enviar(token, chat_id, "⚠️ Armé el PDF pero Telegram no me dejó enviarlo. Intenta de nuevo en un minuto.")
     elif respuesta:
