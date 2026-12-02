@@ -1872,11 +1872,12 @@ def diferencias_abiertas(cortes, saltos, rechazadas: set, umbral: float = UMBRAL
 
 
 # ---------------------------------------------------------------------
-# Ciclo de descuentos: del 29 al 28 (corte el dia 28)
+# Ciclo de descuentos: cada trabajador tiene el suyo (dia de corte y dia de pago, en la hoja Personal)
 # ---------------------------------------------------------------------
-# Las diferencias de caja se liquidan en ciclos 29 -> 28 para que el descuento llegue al pago del dia 1
-# (los incentivos y metas siguen siendo por mes calendario, aparte). Lo del 29 al 31 cae en el ciclo siguiente.
-DIA_CORTE_CICLO = 28
+# Las diferencias de caja se liquidan por ciclos que terminan en el dia de corte de cada trabajador, para que el descuento llegue a
+# su pago (los incentivos y metas siguen siendo por mes calendario, aparte). Ya NO hay un corte unico (antes, el 28): quien
+# todavia no tiene su ciclo configurado se liquida por mes calendario (corte = fin de mes) hasta que se le fije el suyo.
+DIA_CORTE_CICLO = 31   # fin de mes: el ciclo de quien no tiene uno configurado
 _MESES_CICLO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 
 
@@ -1931,7 +1932,7 @@ def dias_para_corte(hoy, corte: int = DIA_CORTE_CICLO) -> int:
 
 # ---------------------------------------------------------------------
 # Ciclo PROPIO de cada trabajador: no todos cobran el dia 1. Cada uno puede tener su dia de corte (ultimo dia que cuenta en
-# el ciclo; 31 = fin de mes) y su dia de pago (dia del mes en que cobra). Sin configurar, todos usan 28 y 1.
+# el ciclo; 31 = fin de mes) y su dia de pago (dia del mes en que cobra). Sin configurar: fin de mes y pago el dia 1.
 # ---------------------------------------------------------------------
 CICLO_POR_DEFECTO = (DIA_CORTE_CICLO, 1)   # (dia de corte, dia de pago)
 
@@ -1949,13 +1950,14 @@ def dia_valido(valor):
 
 
 def normalizar_ciclo(corte=None, pago=None) -> tuple[int, int]:
-    """(dia de corte, dia de pago) completando lo que falte: sin nada, 28 y 1; solo el pago, el corte 3 dias antes
-    (pago 1 -> corte 28; pago 31 -> corte 28; pago 15 -> corte 12); solo el corte, el pago 3 dias despues (corte 28 o mas -> dia 1)."""
+    """(dia de corte, dia de pago) completando lo que falte: sin nada, fin de mes y pago el 1; solo el pago, el corte 3 dias
+    antes (pago 15 -> corte 12; pago 31 -> corte 28; pago 1, 2 o 3 -> fin de mes); solo el corte, el pago 3 dias despues
+    (corte 28 o mas -> dia 1)."""
     c, p = dia_valido(corte), dia_valido(pago)
     if c is None and p is None:
         return CICLO_POR_DEFECTO
     if c is None:
-        c = 28 if p == 1 else (p - 3 if p > 3 else p + 28)
+        c = p - 3 if p > 3 else 31
     if p is None:
         p = 1 if c >= 28 else c + 3
     return c, p

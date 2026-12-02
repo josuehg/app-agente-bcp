@@ -190,14 +190,14 @@ def _bot_con_datos(monkeypatch, registros=None, ajustes=None):
 
 def test_pdfdif_manda_el_pdf_del_ciclo_en_curso_con_su_resumen(monkeypatch):
     bot = _bot_con_datos(monkeypatch)
-    doc = bot.procesar_mensaje(111, "/pdfdif", ["111"])  # sin periodo: el ciclo de descuentos en curso (29 sep al 18 oct)
+    doc = bot.procesar_mensaje(111, "/pdfdif", ["111"])  # sin periodo: el ciclo en curso (sin ciclo propio, el mes: 1 al 18 oct)
     assert isinstance(doc, bot.Documento)
-    assert doc.contenido.startswith(b"%PDF") and doc.nombre == "diferencias_20260929_20261018.pdf"
-    assert "Ciclo en curso · 29 sep – 28 oct 2026" in doc.texto and "🔴 Pendientes: 3" in doc.texto
+    assert doc.contenido.startswith(b"%PDF") and doc.nombre == "diferencias_20261001_20261018.pdf"
+    assert "Ciclo en curso · 1 oct – 31 oct 2026" in doc.texto and "🔴 Pendientes: 3" in doc.texto
     mes = bot.procesar_mensaje(111, "/pdfdif mes", ["111"])
     assert mes.nombre == "diferencias_20261001_20261018.pdf" and "Mes actual · octubre 2026" in mes.texto
-    cerrado = bot.procesar_mensaje(111, "/pdfdif ciclo", ["111"])  # el ultimo ciclo YA cerrado (el 18 de oct cerro el del 28 sep)
-    assert cerrado.nombre == "diferencias_20260829_20260928.pdf" and "Ciclo de descuentos cerrado · 29 ago – 28 sep 2026" in cerrado.texto
+    cerrado = bot.procesar_mensaje(111, "/pdfdif ciclo", ["111"])  # el ultimo ciclo YA cerrado (el de septiembre)
+    assert cerrado.nombre == "diferencias_20260901_20260930.pdf" and "Ciclo de descuentos cerrado · 1 sep – 30 sep 2026" in cerrado.texto
 
 
 def test_pdfdif_acepta_periodo_todas_y_local_en_cualquier_orden(monkeypatch):
@@ -275,7 +275,7 @@ def test_atender_manda_el_archivo_y_avisa_si_telegram_lo_rechaza(monkeypatch):
     monkeypatch.setattr(bot, "enviar_documento", lambda token, chat, doc: archivos.append((chat, doc.nombre)) or resultado["ok"])
     upd = {"update_id": 1, "message": {"date": time.time(), "chat": {"id": 111, "type": "private"}, "text": "/pdfdif"}}
     bot.atender("t", upd)
-    assert archivos == [(111, "diferencias_20260929_20261018.pdf")] and textos == []
+    assert archivos == [(111, "diferencias_20261001_20261018.pdf")] and textos == []
     resultado["ok"] = False
     bot.atender("t", upd)
     assert len(archivos) == 2 and len(textos) == 1 and "no me dejó enviarlo" in textos[0][1]
@@ -310,48 +310,48 @@ def _programador(monkeypatch, enviar_ok=True):
     return prog, enviados, guardado
 
 
-def test_el_pdf_sale_solo_el_29_a_las_10_y_una_vez_al_mes(monkeypatch):
-    prog, enviados, guardado = _programador(monkeypatch)
-    prog._pdf_diferencias(dt.datetime(2026, 10, 28, 12, 0))
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 9, 59))
-    assert enviados == [] and guardado == []                      # antes del 29 a las 10:00, nada
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 0))
-    assert enviados == [("111", "diferencias_20260929_20261028.pdf"), ("-100222", "diferencias_20260929_20261028.pdf")]
-    assert guardado == [("ultimo_pdf_dif", "2026-10")]            # es el PDF del ciclo recien cerrado (29 sep al 28 oct)
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 18, 0))
-    prog._pdf_diferencias(dt.datetime(2026, 10, 30, 10, 0))
-    assert len(enviados) == 2                                     # ya salio este mes: no se repite
-    prog._pdf_diferencias(dt.datetime(2026, 11, 29, 10, 0))
-    assert len(enviados) == 4 and guardado[-1] == ("ultimo_pdf_dif", "2026-11")  # y el mes siguiente, otra vez
+def test_el_pdf_sale_solo_el_dia_siguiente_al_corte_a_las_10_y_una_vez_por_ciclo(monkeypatch):
+    prog, enviados, guardado = _programador(monkeypatch)          # sin ciclo propio: el ciclo es el mes, corte a fin de mes
+    prog._pdf_diferencias(dt.datetime(2026, 9, 30, 12, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 9, 59))
+    assert enviados == [] and guardado == []                      # antes del 1 a las 10:00, nada
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 10, 0))
+    assert enviados == [("111", "diferencias_20260901_20260930.pdf"), ("-100222", "diferencias_20260901_20260930.pdf")]
+    assert guardado == [("ultimo_pdf_dif", "2026-09")]            # es el PDF del ciclo recien cerrado (septiembre)
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 18, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 2, 10, 0))
+    assert len(enviados) == 2                                     # ya salio este ciclo: no se repite
+    prog._pdf_diferencias(dt.datetime(2026, 11, 1, 10, 0))
+    assert len(enviados) == 4 and guardado[-1] == ("ultimo_pdf_dif", "2026-10")  # y el ciclo siguiente, otra vez
 
 
 def test_el_pdf_en_febrero_sale_el_1_de_marzo_y_si_el_bot_estaba_apagado_sale_al_volver(monkeypatch):
     prog, enviados, _ = _programador(monkeypatch)
     prog._pdf_diferencias(dt.datetime(2027, 2, 28, 12, 0))
     assert enviados == []
-    prog._pdf_diferencias(dt.datetime(2027, 3, 1, 10, 0))         # febrero no tiene 29: sale el dia siguiente al corte
+    prog._pdf_diferencias(dt.datetime(2027, 3, 1, 10, 0))         # el corte de febrero es el 28: sale el dia siguiente
     assert len(enviados) == 2
     prog, enviados, _ = _programador(monkeypatch)
-    prog._pdf_diferencias(dt.datetime(2026, 10, 31, 15, 0))       # el bot estaba apagado el 29: sale cuando vuelve
+    prog._pdf_diferencias(dt.datetime(2026, 10, 4, 15, 0))        # el bot estaba apagado el 1: sale cuando vuelve
     assert len(enviados) == 2
 
 
 def test_el_dia_y_la_hora_del_pdf_se_pueden_cambiar_o_apagar(monkeypatch):
     prog, enviados, _ = _programador(monkeypatch)
     monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "off")
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 12, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 12, 0))
     assert enviados == []
     monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "auto")            # lo normal: el dia siguiente al corte
     monkeypatch.setenv("PDF_DIFERENCIAS_HORA", "08:30")
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 8, 29))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 8, 29))
     assert enviados == []
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 8, 30))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 8, 30))
     assert len(enviados) == 2
     prog, enviados, _ = _programador(monkeypatch)
     monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "25")               # un numero ya no mueve el dia: manda el corte de cada ciclo
-    prog._pdf_diferencias(dt.datetime(2026, 10, 25, 12, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 9, 25, 12, 0))
     assert enviados == []
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 12, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 12, 0))
     assert len(enviados) == 2
     import bot_telegram as bot
     monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "abc")
@@ -360,11 +360,11 @@ def test_el_dia_y_la_hora_del_pdf_se_pueden_cambiar_o_apagar(monkeypatch):
 
 def test_si_telegram_rechaza_el_pdf_no_se_da_por_enviado_y_se_reintenta(monkeypatch):
     prog, enviados, guardado = _programador(monkeypatch, enviar_ok=False)
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 0))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 10, 0))
     assert guardado == [] and "ultimo_pdf_dif" not in prog.estado  # no quedo marcado: se vuelve a intentar
     assert prog.proximo_intento_pdf > 0                           # pero no en cada vuelta: espera unos minutos
     antes = len(enviados)
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 1))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 1, 10, 1))
     assert len(enviados) == antes
 
 
@@ -377,9 +377,9 @@ def test_el_pdf_automatico_forma_parte_de_las_tareas_del_bot_y_de_la_ayuda(monke
     monkeypatch.setattr(prog, "_liquidacion_final", lambda ahora: None)
     monkeypatch.setattr(prog, "_turnos", lambda ahora: None)
     monkeypatch.setattr(prog, "_incidencias", lambda ahora: None)
-    prog.tick(dt.datetime(2026, 10, 29, 10, 0))
+    prog.tick(dt.datetime(2026, 10, 1, 10, 0))
     assert len(enviados) == 2
-    assert "el PDF de diferencias el día 29 de cada mes" in rp.AYUDA
+    assert "el PDF de diferencias el día siguiente al corte de cada ciclo" in rp.AYUDA
 
 
 # ---------------------------------------------------------------------

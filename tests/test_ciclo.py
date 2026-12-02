@@ -13,42 +13,43 @@ import reportes as rp  # noqa: E402
 D = dt.date
 
 
-def test_el_ciclo_cerrado_termina_el_ultimo_28_ya_pasado():
-    assert cu.ciclo_cerrado(D(2026, 12, 1))[:2] == (D(2026, 10, 29), D(2026, 11, 28))   # el caso del dueño: hoy 1 de dic
-    assert cu.ciclo_cerrado(D(2026, 11, 29))[:2] == (D(2026, 10, 29), D(2026, 11, 28))  # el 29 ya cerro
-    assert cu.ciclo_cerrado(D(2026, 11, 28))[:2] == (D(2026, 9, 29), D(2026, 10, 28))   # el 28 todavia se esta trabajando
-    assert cu.ciclo_cerrado(D(2027, 1, 15))[:2] == (D(2026, 11, 29), D(2026, 12, 28))   # cruza de año
+def test_el_ciclo_con_corte_28_termina_el_ultimo_28_ya_pasado():
+    assert cu.ciclo_cerrado(D(2026, 12, 1), 28)[:2] == (D(2026, 10, 29), D(2026, 11, 28))   # el caso del dueño: hoy 1 de dic
+    assert cu.ciclo_cerrado(D(2026, 11, 29), 28)[:2] == (D(2026, 10, 29), D(2026, 11, 28))  # el 29 ya cerro
+    assert cu.ciclo_cerrado(D(2026, 11, 28), 28)[:2] == (D(2026, 9, 29), D(2026, 10, 28))   # el 28 todavia se esta trabajando
+    assert cu.ciclo_cerrado(D(2027, 1, 15), 28)[:2] == (D(2026, 11, 29), D(2026, 12, 28))   # cruza de año
 
 
 def test_febrero_cierra_el_28_aunque_sea_el_ultimo_dia_y_en_bisiesto_el_29_ya_es_del_siguiente():
-    assert cu.ciclo_cerrado(D(2027, 2, 27))[:2] == (D(2026, 12, 29), D(2027, 1, 28))
-    assert cu.ciclo_cerrado(D(2027, 2, 28))[:2] == (D(2027, 1, 29), D(2027, 2, 28))     # ultimo dia de febrero: se cierra
-    assert cu.ciclo_cerrado(D(2027, 3, 1))[:2] == (D(2027, 1, 29), D(2027, 2, 28))
-    assert cu.ciclo_en_curso(D(2027, 3, 1))[:2] == (D(2027, 3, 1), D(2027, 3, 28))      # sin 29 de febrero: empieza el 1
-    assert cu.ciclo_cerrado(D(2028, 2, 28))[:2] == (D(2027, 12, 29), D(2028, 1, 28))    # bisiesto: el 28 aun no es el ultimo dia
-    assert cu.ciclo_en_curso(D(2028, 2, 29))[:2] == (D(2028, 2, 29), D(2028, 3, 28))
+    assert cu.ciclo_cerrado(D(2027, 2, 27), 28)[:2] == (D(2026, 12, 29), D(2027, 1, 28))
+    assert cu.ciclo_cerrado(D(2027, 2, 28), 28)[:2] == (D(2027, 1, 29), D(2027, 2, 28))     # ultimo dia de febrero: se cierra
+    assert cu.ciclo_cerrado(D(2027, 3, 1), 28)[:2] == (D(2027, 1, 29), D(2027, 2, 28))
+    assert cu.ciclo_en_curso(D(2027, 3, 1), 28)[:2] == (D(2027, 3, 1), D(2027, 3, 28))      # sin 29 de febrero: empieza el 1
+    assert cu.ciclo_cerrado(D(2028, 2, 28), 28)[:2] == (D(2027, 12, 29), D(2028, 1, 28))    # bisiesto: el 28 aun no es el ultimo dia
+    assert cu.ciclo_en_curso(D(2028, 2, 29), 28)[:2] == (D(2028, 2, 29), D(2028, 3, 28))
 
 
 def test_el_ciclo_en_curso_sigue_al_cerrado_sin_huecos_ni_solapes():
     d = D(2026, 1, 1)
     while d < D(2028, 4, 1):
-        _, fin_cerrado, _ = cu.ciclo_cerrado(d)
-        ini, fin, _ = cu.ciclo_en_curso(d)
+        _, fin_cerrado, _ = cu.ciclo_cerrado(d, 28)
+        ini, fin, _ = cu.ciclo_en_curso(d, 28)
         assert ini == fin_cerrado + dt.timedelta(days=1), d
         assert fin >= ini and (fin - ini).days <= 31, d
-        assert 0 <= cu.dias_para_corte(d) <= 31, d
+        assert 0 <= cu.dias_para_corte(d, 28) <= 31, d
         d += dt.timedelta(days=1)
 
 
 def test_etiqueta_legible():
-    assert cu.ciclo_cerrado(D(2026, 12, 1))[2] == "29 oct – 28 nov 2026"
-    assert cu.ciclo_en_curso(D(2026, 12, 1))[2] == "29 nov – 28 dic 2026"
+    assert cu.ciclo_cerrado(D(2026, 12, 1), 28)[2] == "29 oct – 28 nov 2026"
+    assert cu.ciclo_en_curso(D(2026, 12, 1), 28)[2] == "29 nov – 28 dic 2026"
 
 
 def test_rango_periodo_ciclo_y_ciclo_actual():
-    assert rp.rango_periodo("ciclo", D(2026, 12, 1)) == (D(2026, 10, 29), D(2026, 11, 28), "ciclo 29 oct – 28 nov 2026")
+    # sin ciclo propio, el ciclo es el mes calendario (ya no hay un corte unico el 28)
+    assert rp.rango_periodo("ciclo", D(2026, 12, 1)) == (D(2026, 11, 1), D(2026, 11, 30), "ciclo 1 nov – 30 nov 2026")
     d, h, et = rp.rango_periodo("ciclo_actual", D(2026, 12, 10))
-    assert (d, h) == (D(2026, 11, 29), D(2026, 12, 10)) and "en curso" in et    # el ciclo en curso se ve hasta hoy
+    assert (d, h) == (D(2026, 12, 1), D(2026, 12, 10)) and "en curso" in et    # el ciclo en curso se ve hasta hoy
     assert "ciclo" in rp.PERIODOS_RANKING and "ciclo_actual" in rp.PERIODOS_RANKING
     assert rp.rango_periodo("mes", D(2026, 12, 10))[0] == D(2026, 12, 1)         # lo de antes no cambia
     assert rp.rango_periodo("anterior", D(2026, 12, 10))[:2] == (D(2026, 11, 1), D(2026, 11, 30))
@@ -56,21 +57,32 @@ def test_rango_periodo_ciclo_y_ciclo_actual():
 
 def test_lo_del_29_al_31_cae_en_el_ciclo_siguiente():
     f = D(2026, 10, 30)                                      # una diferencia del 30 de octubre...
-    ini, fin, _ = cu.ciclo_cerrado(D(2026, 12, 1))           # ...entra en 29 oct - 28 nov (se descuenta el 1 de diciembre)
+    ini, fin, _ = cu.ciclo_cerrado(D(2026, 12, 1), 28)           # ...entra en 29 oct - 28 nov (se descuenta el 1 de diciembre)
     assert ini <= f <= fin
-    ini2, fin2, _ = cu.ciclo_cerrado(D(2026, 11, 5))         # y NO en el que cerro el 28 de octubre (29 sep - 28 oct)
+    ini2, fin2, _ = cu.ciclo_cerrado(D(2026, 11, 5), 28)         # y NO en el que cerro el 28 de octubre (29 sep - 28 oct)
     assert not (ini2 <= f <= fin2)
 
 
 # ---------------------------------------------------------------------
 # La vista simple de pagos del ciclo
 # ---------------------------------------------------------------------
+def _p28():
+    """Personal con TODOS configurados con corte 28 y pago el 1 (como era el ciclo unico de antes)."""
+    from tests import test_reportes as tr
+
+    p = tr._personal()
+    p["dia_corte"], p["dia_pago"] = "28", "1"
+    extra = pd.DataFrame([{"nombre": n, "local": "Colon-H0715", "alias": "", "activo": "si", "dia_corte": "28", "dia_pago": "1"}
+                          for n in ("Ana", "Luis", "Pedro")])
+    return pd.concat([p, extra], ignore_index=True)
+
+
 def _pagos(hoy=D(2026, 10, 18), ciclo="en_curso", ajustes=None):
     from tests import test_reportes as tr
 
     return rp.resumen_pago_ciclo(
         tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes() if ajustes is None else ajustes,
-        tr._personal(), hoy, ciclo,
+        _p28(), hoy, ciclo,
     )
 
 
@@ -102,10 +114,10 @@ def test_pagos_del_ciclo_sin_registros_no_se_cae():
 def test_el_bot_acepta_ciclo_como_periodo_de_la_liquidacion(monkeypatch):
     from tests import test_reportes as tr
 
-    txt = rp.reporte_liquidacion(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), tr._personal(),
+    txt = rp.reporte_liquidacion(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), _p28(),
                                  D(2026, 11, 2), "ciclo")
     assert "Liquidación FINAL por trabajador" in txt and "ciclo 29 sep – 28 oct 2026" in txt
-    txt2 = rp.reporte_liquidacion(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), tr._personal(),
+    txt2 = rp.reporte_liquidacion(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), _p28(),
                                   D(2026, 10, 18), "ciclo_actual")
     assert "FINAL" not in txt2 and "ciclo en curso" in txt2
 
@@ -238,11 +250,11 @@ def test_ciclo_con_cualquier_dia_de_corte():
 
 
 def test_el_dia_de_pago_y_los_valores_que_faltan():
-    assert cu.normalizar_ciclo() == (28, 1) and cu.normalizar_ciclo("", "") == (28, 1)
+    assert cu.normalizar_ciclo() == (31, 1) and cu.normalizar_ciclo("", "") == (31, 1)   # sin nada: mes calendario
     assert cu.normalizar_ciclo(None, 15) == (12, 15)          # solo se sabe cuando cobra: corte 3 dias antes
-    assert cu.normalizar_ciclo(None, 31) == (28, 31) and cu.normalizar_ciclo(None, 1) == (28, 1)
+    assert cu.normalizar_ciclo(None, 31) == (28, 31) and cu.normalizar_ciclo(None, 1) == (31, 1)
     assert cu.normalizar_ciclo(15, None) == (15, 18) and cu.normalizar_ciclo(31, None) == (31, 1)
-    assert cu.normalizar_ciclo("fin de mes", 5) == (31, 5) and cu.normalizar_ciclo("x", "99") == (28, 1)
+    assert cu.normalizar_ciclo("fin de mes", 5) == (31, 5) and cu.normalizar_ciclo("x", "99") == (31, 1)
     assert cu.fecha_pago(D(2026, 11, 28), 1) == D(2026, 12, 1)
     assert cu.fecha_pago(D(2026, 11, 15), 20) == D(2026, 11, 20)
     assert cu.fecha_pago(D(2026, 11, 28), 31) == D(2026, 11, 30)    # 31 en un mes de 30 dias: el ultimo dia
@@ -254,8 +266,7 @@ def test_el_dia_de_pago_y_los_valores_que_faltan():
 def _personal_con_ciclos(**ciclos):
     from tests import test_reportes as tr
 
-    p = tr._personal()
-    p["dia_corte"], p["dia_pago"] = "", ""
+    p = _p28()
     for nombre, (corte, pago) in ciclos.items():
         fila = {"nombre": nombre, "local": "Colon-H0715", "alias": "", "activo": "si", "dia_corte": corte, "dia_pago": pago}
         p = pd.concat([p[p["nombre"] != nombre], pd.DataFrame([fila])], ignore_index=True)
@@ -272,8 +283,8 @@ def test_cada_trabajador_se_liquida_con_su_ciclo_y_su_dia_de_pago():
     assert t.loc["Ana", "Ciclo"] == "16 oct – 15 nov" and t.loc["Ana", "Se paga"] == "20/11"
     assert t.loc["Maria", "Ciclo"] == "29 sep – 28 oct" and t.loc["Maria", "Se paga"] == "01/11"
     assert round(t.loc["Ana", "A descontar (S/)"], 2) == 19.38           # el faltante del 18/10 cae en SU ciclo en curso
-    assert [g["nombre_ciclo"] for g in info["grupos"]] == ["corte el 28, paga el 1", "corte el 15, paga el 20"]
-    assert info["grupos"][1]["dia_pago"] == D(2026, 11, 20) and info["grupos"][0]["dia_pago"] == D(2026, 11, 1)
+    assert [g["nombre_ciclo"] for g in info["grupos"]] == ["corte el 15, paga el 20", "corte el 28, paga el 1"]
+    assert info["grupos"][0]["dia_pago"] == D(2026, 11, 20) and info["grupos"][1]["dia_pago"] == D(2026, 11, 1)
     assert round(info["total_descuento"], 2) == round(tabla["A descontar (S/)"].sum(), 2)
     assert list(tabla.columns) == rp.COLUMNAS_PAGO_CICLO
     # con el ciclo ya cerrado, el faltante del 18/10 todavia no entra en el de Ana (16 sep - 15 oct)
@@ -281,13 +292,21 @@ def test_cada_trabajador_se_liquida_con_su_ciclo_y_su_dia_de_pago():
                                            D(2026, 10, 18), "cerrado")
     c = cerrado.set_index("Trabajador")
     assert c.loc["Ana", "A descontar (S/)"] == 0.0 and c.loc["Ana", "Ciclo"] == "16 sep – 15 oct"
-    assert info2["grupos"][1]["etiqueta"] == "16 sep – 15 oct 2026"
+    assert info2["grupos"][0]["etiqueta"] == "16 sep – 15 oct 2026"
 
 
-def test_sin_ciclos_propios_todo_sigue_igual_que_antes():
-    tabla, info = _pagos()
-    assert len(info["grupos"]) == 1 and set(tabla["Ciclo"]) == {"29 sep – 28 oct"} and set(tabla["Se paga"]) == {"01/11"}
-    assert rp.grupos_de_ciclo(None) == [(28, 1)] and rp.ciclos_por_persona(None) == {}
+def test_sin_ciclo_configurado_se_liquida_por_mes_calendario():
+    from tests import test_reportes as tr
+
+    tabla, info = rp.resumen_pago_ciclo(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), tr._personal(),
+                                        D(2026, 10, 18), "en_curso")
+    assert len(info["grupos"]) == 1 and set(tabla["Ciclo"]) == {"1 oct – 31 oct"} and set(tabla["Se paga"]) == {"01/11"}
+    assert rp.grupos_de_ciclo(None) == [(31, 1)] and rp.ciclos_por_persona(None) == {}
+    assert info["grupos"][0]["nombre_ciclo"] == "corte fin de mes, paga el 1"
+    # el aviso de quienes todavia no tienen su ciclo
+    assert rp.sin_ciclo_configurado(tr._personal()) == ["Maria"]                      # Rosa esta inactiva
+    assert rp.sin_ciclo_configurado(_personal_con_ciclos(Ana=("15", "20"))) == []
+    assert rp.sin_ciclo_configurado(None) == []
 
 
 def test_la_liquidacion_del_bot_separa_un_bloque_por_ciclo():
@@ -319,7 +338,7 @@ def test_el_scheduler_manda_cada_ciclo_en_su_fecha(monkeypatch):
     prog._liquidacion(dt.datetime(2026, 11, 19, 22, 0))
     assert len(pedidos) == 1                                          # no se repite
     prog._liquidacion(dt.datetime(2026, 11, 30, 21, 30))             # y la vispera del 1 es la de los demas
-    assert pedidos[-1] == ("liquidacion", "ciclo @28-1") and guardado[-1] == ("ultima_liquidacion", "2026-11")
+    assert pedidos[-1] == ("liquidacion", "ciclo @28-1") and guardado[-1] == ("ultima_liquidacion_c28p1", "2026-11")
 
 
 def test_el_pdf_de_un_ciclo_propio_sale_el_dia_siguiente_al_corte_con_su_gente(monkeypatch):
@@ -334,8 +353,8 @@ def test_el_pdf_de_un_ciclo_propio_sale_el_dia_siguiente_al_corte_con_su_gente(m
     prog._pdf_diferencias(dt.datetime(2026, 10, 16, 10, 0))
     assert [n for _, n in enviados] == ["diferencias_20260916_20261015.pdf"] * 2
     assert guardado == [("ultimo_pdf_dif_c15p20", "2026-10")]
-    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 0))          # y el de los demas, el 29 (con la clave de siempre)
-    assert guardado[-1] == ("ultimo_pdf_dif", "2026-10") and enviados[-1][1] == "diferencias_20260929_20261028.pdf"
+    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 0))          # y el de los del corte 28, el 29
+    assert guardado[-1] == ("ultimo_pdf_dif_c28p1", "2026-10") and enviados[-1][1] == "diferencias_20260929_20261028.pdf"
 
 
 def test_la_hoja_del_cajero_usa_el_ciclo_de_esa_persona(monkeypatch):

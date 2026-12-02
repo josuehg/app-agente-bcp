@@ -80,11 +80,11 @@ AYUDA = (
     "   🏪 Balance por sucursal: faltantes, sobrantes, lo autorizado y el descuento según la política\n"
     "/liquidacion\n"
     "   🧾 Liquidación de cada trabajador: faltantes, a descontar, incentivos, operaciones y metas "
-    "(con <code>ciclo</code>: la definitiva del ciclo de descuentos que acaba de cerrar, del 29 al 28, con lo que sigue sin autorizar)\n"
+    "(con <code>ciclo</code>: la definitiva del ciclo de descuentos que acaba de cerrar, con lo que sigue sin autorizar; cada trabajador va con su ciclo)\n"
     "/diferencias\n"
     "   🔎 Diferencias de más de S/ {umbral:g} que todavía NO están autorizadas (últimos 7 días)\n"
     "/pdfdif\n"
-    "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del ciclo en curso: del 29 al 28)\n"
+    "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del ciclo en curso)\n"
     "/difdia\n"
     "   📅 Diferencias por día y por cajero (por defecto, los últimos 7 días)\n"
     "/hoja\n"
@@ -109,7 +109,7 @@ AYUDA = (
     "• Para incluir también las ya autorizadas:\n"
     "   <code>/diferencias todas</code>\n"
     "• El PDF de diferencias del mes pasado, de la semana, con las autorizadas o de un solo local:\n"
-    "   <code>/pdfdif ciclo</code> (el ciclo 29 al 28 ya cerrado)\n"
+    "   <code>/pdfdif ciclo</code> (el ciclo de descuentos ya cerrado)\n"
     "   <code>/pdfdif anterior</code>\n"
     "   <code>/pdfdif semana</code>\n"
     "   <code>/pdfdif todas</code>\n"
@@ -129,8 +129,8 @@ AYUDA = (
     "   <code>/ranking anterior colon</code>\n"
     "\n"
     "🔔 Además te aviso solo: diferencias grandes, pedidos y fallas nuevos (un solo aviso al crearse; si siguen sin cambiar de estado, te los recuerdo cada 24 h), "
-    "turnos sin cerrar, el PDF de diferencias el día 29 de cada mes (ciclo 29 al 28 ya cerrado) "
-    "y la liquidación de descuentos de todos los trabajadores el último día de cada mes, para el pago del día 1.\n"
+    "turnos sin cerrar, el PDF de diferencias el día siguiente al corte de cada ciclo "
+    "y la liquidación de descuentos la víspera del pago de cada ciclo.\n"
     "✅ Si tu id de usuario está en la lista de autorizadores, las alertas de diferencias traen botones para <b>autorizar</b> o "
     "<b>rechazar</b> sin entrar al Dashboard. Escribe /id para ver tu id.\n"
     "🆔 /id — tu número de chat y tu id de usuario"
@@ -654,7 +654,7 @@ def texto_turno_sin_cerrar(t: dict) -> str:
 # ---------------------------------------------------------------------
 # /ranking: trabajadores por operaciones
 # ---------------------------------------------------------------------
-# "ciclo" = el ultimo ciclo de descuentos CERRADO (29 -> 28); "ciclo_actual" = el que va en curso
+# "ciclo" = el ultimo ciclo de descuentos CERRADO; "ciclo_actual" = el que va en curso
 PERIODOS_RANKING = ("hoy", "semana", "mes", "anterior", "ciclo", "ciclo_actual")
 PERIODOS_DEFINITIVOS = ("anterior", "ciclo")
 
@@ -1102,7 +1102,7 @@ COLUMNAS_PAGO_CICLO = [
 
 
 # ---------------------------------------------------------------------
-# Ciclo propio de cada trabajador (hoja Personal: dia_corte y dia_pago). Sin configurar: corte 28, paga el 1.
+# Ciclo propio de cada trabajador (hoja Personal: dia_corte y dia_pago). Sin configurar: fin de mes, paga el 1.
 # ---------------------------------------------------------------------
 def ciclos_por_persona(personal) -> dict:
     """{clave del nombre: (corte, pago)} de quienes tienen ciclo propio en la hoja Personal (los demas usan el de siempre)."""
@@ -1117,6 +1117,18 @@ def ciclos_por_persona(personal) -> dict:
     return mapa
 
 
+def sin_ciclo_configurado(personal) -> list[str]:
+    """Los trabajadores activos de la hoja Personal que todavia no tienen su dia de corte ni de pago (se liquidan por mes)."""
+    if personal is None or personal.empty:
+        return []
+    vacio = pd.Series("", index=personal.index)
+    corte = personal["dia_corte"] if "dia_corte" in personal.columns else vacio
+    pago = personal["dia_pago"] if "dia_pago" in personal.columns else vacio
+    inactivo = personal["activo"].astype(str).str.lower().isin({"no", "false", "0"})
+    libres = personal[(personal["nombre"] != "") & ~inactivo & (corte.astype(str).str.strip() == "") & (pago.astype(str).str.strip() == "")]
+    return sorted(set(libres["nombre"]))
+
+
 def ciclo_de_persona(personal_o_mapa, persona) -> tuple[int, int]:
     """(corte, pago) de una persona."""
     mapa = personal_o_mapa if isinstance(personal_o_mapa, dict) else ciclos_por_persona(personal_o_mapa)
@@ -1124,10 +1136,13 @@ def ciclo_de_persona(personal_o_mapa, persona) -> tuple[int, int]:
 
 
 def grupos_de_ciclo(personal, personas=None) -> list[tuple[int, int]]:
-    """Los ciclos distintos en uso: el de siempre primero y luego los propios. Con `personas`, solo los que tienen a alguien."""
+    """Los ciclos distintos en uso: el de quien no tiene ciclo propio (mes calendario) primero y luego los demas. Sin `personas`
+    siempre sale el de mes calendario; con `personas`, solo los ciclos que tienen a alguien."""
     mapa = ciclos_por_persona(personal)
-    usados = {ciclo_de_persona(mapa, p) for p in personas} if personas is not None else set(mapa.values())
-    return [CICLO_POR_DEFECTO] + sorted(g for g in usados if g != CICLO_POR_DEFECTO)
+    if personas is None:
+        return [CICLO_POR_DEFECTO] + sorted(g for g in set(mapa.values()) if g != CICLO_POR_DEFECTO)
+    usados = {ciclo_de_persona(mapa, p) for p in personas}
+    return ([CICLO_POR_DEFECTO] if CICLO_POR_DEFECTO in usados or not usados else []) + sorted(g for g in usados if g != CICLO_POR_DEFECTO)
 
 
 def _info_ciclo(hoy: date, grupo: tuple[int, int], cerrado: bool) -> dict:
@@ -1156,7 +1171,7 @@ def _estado_pago(items: int, conformes: int) -> str:
 def resumen_pago_ciclo(registros, config, encuestas, notas, ajustes, personal, hoy: date, ciclo: str = "cerrado",
                        conformidades=None, locales=None) -> tuple[pd.DataFrame, dict]:
     """La vista SIMPLE de la liquidacion: una fila por trabajador con lo que se le DESCUENTA (diferencias de SU ciclo: por
-    defecto 29 -> 28 para el pago del dia 1, o el que tenga en la hoja Personal) y lo que se le PAGA de incentivo (mes
+    la hoja Personal; sin configurar, por mes) y lo que se le PAGA de incentivo (mes
     calendario del fin del ciclo, aparte). ciclo: 'cerrado' (el ultimo ciclo ya cerrado) o 'en_curso' (hasta hoy, provisional).
     Devuelve (tabla, info). info trae el ciclo del primer grupo (desde, hasta, etiqueta, cerrado, dias_para_corte, dia_pago,
     mes_incentivos) y los totales de todos (pendientes = diferencias sin autorizar, total_descuento, total_incentivo);
@@ -1201,12 +1216,13 @@ def resumen_pago_ciclo(registros, config, encuestas, notas, ajustes, personal, h
         gi["pendientes"] = int(desc["Ítems"].sum()) if not desc.empty else 0
         gi["total_descuento"] = float(sum(f["A descontar (S/)"] for f in filas[n_antes:]))
         gi["total_incentivo"] = float(sum(f["Incentivo a pagar (S/)"] for f in filas[n_antes:]))
-        if gi["personas"] or g == CICLO_POR_DEFECTO:
+        if gi["personas"]:
             grupos_info.append(gi)
+    if not grupos_info:
+        grupos_info = [_info_ciclo(hoy, CICLO_POR_DEFECTO, cerrado)]
     if not filas:
         return vacio, {**grupos_info[0], "grupos": grupos_info}
-    con_filas = [gi for gi in grupos_info if gi["personas"]] or grupos_info
-    info = {**con_filas[0], "grupos": grupos_info}
+    info = {**grupos_info[0], "grupos": grupos_info}
     tabla = pd.DataFrame(filas, columns=COLUMNAS_PAGO_CICLO + ["_g"]).sort_values(
         ["_g", "A descontar (S/)", "Incentivo a pagar (S/)"], ascending=[True, False, False], kind="stable"
     ).drop(columns="_g").reset_index(drop=True)

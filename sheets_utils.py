@@ -1091,7 +1091,7 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
 # ---------------------------------------------------------------------
 NOMBRE_HOJA_PERSONAL = "Personal"
 COLUMNAS_PERSONAL = ["nombre", "local", "alias", "activo", "dia_corte", "dia_pago"]
-# dia_corte / dia_pago (opcionales): el ciclo de descuentos de esa persona. Vacios = 28 y 1 (ver cuadre.normalizar_ciclo).
+# dia_corte / dia_pago (opcionales): el ciclo de descuentos de esa persona. Vacios = fin de mes y 1 (ver cuadre.normalizar_ciclo).
 
 
 def guardar_persona(datos: dict) -> None:
@@ -1140,7 +1140,7 @@ def actualizar_persona(nombre_orig: str, local_orig: str, datos: dict) -> None:
 
 
 def guardar_ciclo_persona(nombre: str, local: str, dia_corte, dia_pago) -> None:
-    """Fija el ciclo de descuentos de una persona (dia de corte y dia de pago; vacios = el de siempre, 28 y 1)."""
+    """Fija el ciclo de descuentos de una persona (dia de corte y dia de pago; vacios = sin ciclo propio: fin de mes y pago el 1)."""
     actualizar_persona(nombre, local, {"dia_corte": "" if dia_corte in (None, "") else int(dia_corte),
                                        "dia_pago": "" if dia_pago in (None, "") else int(dia_pago)})
 

@@ -326,7 +326,7 @@ def _diferencias_por_dia(argumento: str, hoy) -> str:
 
 def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
     """/pdfdif [mes|anterior|ciclo|ciclo_actual|semana] [todas] [local] [@corte-pago]: el PDF de las diferencias rojas (el mismo
-    del Dashboard). Por defecto, el ciclo de descuentos en curso (29 -> 28) de quienes tienen el ciclo de siempre; con
+    del Dashboard). Por defecto, el ciclo de descuentos en curso de quienes no tienen ciclo propio (por mes); con
     @15-20 (corte 15, paga el 20), el de quienes tienen ese ciclo propio."""
     clave, todas, filtro, grupo = "ciclo_actual", False, [], None
     for p in argumento.split():
@@ -720,8 +720,19 @@ class Programador:
             self.proximo_intento_resumen = time.time() + 600
 
     def _grupos_ciclo(self) -> list:
-        """Los ciclos (corte, pago) distintos que hay en la hoja Personal; el de siempre (28, 1) va primero."""
-        return rp.grupos_de_ciclo(_personal_df())
+        """Los ciclos (corte, pago) distintos en uso entre las personas de la hoja Personal y de los registros; el de quienes no
+        tienen ciclo (fin de mes, 1) va primero y solo sale si hay alguien con ese ciclo."""
+        personal = _personal_df()
+        nombres = set()
+        if personal is not None and not personal.empty:
+            nombres |= set(personal.loc[personal["nombre"] != "", "nombre"])
+        try:
+            registros = _fresco(sh.get_registros_df)
+            if hasattr(registros, "columns") and "nombre" in registros.columns:
+                nombres |= set(registros["nombre"].dropna().astype(str)) - {""}
+        except Exception:
+            pass
+        return rp.grupos_de_ciclo(personal, nombres)
 
     def _liquidacion(self, ahora) -> None:
         """La liquidacion de DESCUENTOS (ciclo recien cerrado), una vez por ciclo, la VISPERA del pago a las 21:30 (con el
@@ -751,7 +762,7 @@ class Programador:
                 self.proximo_intento_liquidacion = time.time() + 600
 
     def _liquidacion_final(self, ahora) -> None:
-        """Segunda liquidacion del ciclo 29 -> 28 ya cerrado (solo si LIQUIDACION_FINAL_DIA esta prendida), con lo
+        """Segunda liquidacion del ciclo ya cerrado (solo si LIQUIDACION_FINAL_DIA esta prendida), con lo
         autorizado hasta ese dia y la lista de lo que sigue sin autorizar. Si el bot estaba apagado, sale al volver,
         hasta 7 dias despues; luego ya no (seria una sorpresa tardia)."""
         dia = dia_liquidacion_final()

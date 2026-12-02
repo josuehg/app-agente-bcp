@@ -98,7 +98,7 @@ with st.sidebar:
         st.session_state["rango_fechas"] = (ini, fin) if ini <= fin else (fecha_min, fecha_max)
 
     def _ver_ciclo(cerrado: bool) -> None:
-        """Atajo del rango de fechas: el ciclo de descuentos 29 -> 28 (el ultimo cerrado o el que va en curso)."""
+        """Atajo del rango de fechas: el ciclo de descuentos de quien no tiene ciclo propio (por mes; el ultimo cerrado o el en curso)."""
         hoy_ = sh.hoy_local()
         ini, fin, _ = cuadre.ciclo_cerrado(hoy_) if cerrado else cuadre.ciclo_en_curso(hoy_)
         ini, fin = max(ini, fecha_min), min(fin, hoy_, fecha_max)
@@ -107,7 +107,7 @@ with st.sidebar:
     _hoy_side = sh.hoy_local()
     st.button(f"🧾 Ciclo cerrado ({cuadre.ciclo_cerrado(_hoy_side)[2].rsplit(' ', 1)[0]})", on_click=_ver_ciclo, args=(True,),
               key="rango_ciclo_cerrado", width="stretch",
-              help="Las diferencias de caja se descuentan por ciclos del 29 al 28 (el descuento va en el pago del día 1).")
+              help="Cada trabajador tiene su ciclo (pestaña Personal). Estos botones usan el de quien no tiene uno propio: el mes calendario.")
     st.button(f"🧾 Ciclo en curso ({cuadre.ciclo_en_curso(_hoy_side)[2].rsplit(' ', 1)[0]})", on_click=_ver_ciclo, args=(False,),
               key="rango_ciclo_actual", width="stretch")
     st.button("⏮️ Ver el mes anterior completo", on_click=_ver_mes, args=(True,), key="rango_mes_anterior", width="stretch")
@@ -147,7 +147,7 @@ if not locales_sel or not turnos_sel:
 
 if sh.hoy_local().day <= 5 and desde >= sh.hoy_local().replace(day=1):
     st.sidebar.info(
-        "📌 Es inicio de mes: este rango NO incluye las diferencias del ciclo que acaba de cerrar (29 al 28). Toca "
+        "📌 Es inicio de mes: este rango NO incluye las diferencias del ciclo que acaba de cerrar. Toca "
         "«Ciclo cerrado» para revisarlas y autorizarlas."
     )
 
@@ -1385,10 +1385,15 @@ with tab_personal:
     def _ciclo_de_pago():
         with st.expander("📅 Ciclo de pago de cada trabajador (corte y día de cobro)"):
             st.caption(
-                "Por defecto todos se liquidan del 29 al 28 y cobran el día 1. Si alguien cobra otro día (por ejemplo a fin de mes), "
-                "fija aquí su día de corte (el último día que cuenta; 31 = fin de mes) y el día en que cobra: la liquidación, la hoja "
-                "del cajero y los avisos del bot usan su ciclo solos."
+                "Cada trabajador se liquida con su propio ciclo: fija aquí su día de corte (el último día que cuenta; 31 = fin de mes) "
+                "y el día en que cobra. La liquidación, la hoja del cajero y los avisos del bot usan su ciclo solos."
             )
+            _libres = rp.sin_ciclo_configurado(personal_df)
+            if _libres:
+                st.warning(
+                    f"Sin ciclo configurado ({len(_libres)}): {', '.join(_libres)}. Mientras tanto se les liquida por mes calendario "
+                    "(corte a fin de mes, pago el día 1)."
+                )
             if "ciclo_pers_msg" in st.session_state:
                 st.success(st.session_state.pop("ciclo_pers_msg"))
             _con_nombre = personal_df[personal_df["nombre"] != ""].reset_index(drop=True)
@@ -1422,13 +1427,13 @@ with tab_personal:
                         f"✅ {_fila['nombre']}: corte el {int(_corte)}, cobra el {int(_pago)}."
                     )
                     st.rerun()
-            if _tiene and _b2.button("↩️ Volver al ciclo de siempre (28 → 1)", key=f"ciclo_pers_quitar_{_i}"):
+            if _tiene and _b2.button("↩️ Quitar su ciclo (vuelve a mes calendario)", key=f"ciclo_pers_quitar_{_i}"):
                 try:
                     sh.guardar_ciclo_persona(_fila["nombre"], _fila["local"], "", "")
                 except Exception as _e_c:
                     st.error(f"No se pudo guardar: {_e_c}")
                 else:
-                    st.session_state["ciclo_pers_msg"] = f"✅ {_fila['nombre']} vuelve al ciclo de siempre (corte 28, cobra el 1)."
+                    st.session_state["ciclo_pers_msg"] = f"✅ {_fila['nombre']} ya no tiene ciclo propio (se liquida por mes calendario)."
                     st.rerun()
 
     if not personal_df.empty:
@@ -2868,7 +2873,7 @@ with tab_cuadre:
             )
             _c1, _c2 = st.columns([3, 2])
             _opciones_pdf = {
-                "Ciclo cerrado (29 al 28)": "ciclo", "Ciclo en curso": "ciclo_actual", "Mes actual": "mes",
+                "Ciclo cerrado": "ciclo", "Ciclo en curso": "ciclo_actual", "Mes actual": "mes",
                 "Mes anterior": "anterior", "Rango de la barra lateral": "rango",
             }
             _eleg_pdf = _c1.radio("Periodo", list(_opciones_pdf), horizontal=True, key="pdf_dif_periodo")
@@ -2924,7 +2929,7 @@ with tab_cuadre:
             )
             _c1d, _c2d = st.columns([3, 2])
             _op_d = {
-                "Ciclo cerrado (29 al 28)": "ciclo", "Ciclo en curso": "ciclo_actual", "Últimos 7 días": "semana",
+                "Ciclo cerrado": "ciclo", "Ciclo en curso": "ciclo_actual", "Últimos 7 días": "semana",
                 "Mes actual": "mes", "Mes anterior": "anterior", "Rango de la barra lateral": "rango",
             }
             _eleg_d = _c1d.radio("Periodo", list(_op_d), horizontal=True, key="dia_caj_periodo", index=2)
@@ -3374,7 +3379,7 @@ with tab_liquidacion:
     st.subheader("🧾 Liquidación por trabajador")
     if "conf_msg" in st.session_state:
         st.success(st.session_state.pop("conf_msg"))
-    # --- Vista simple: lo que se descuenta (ciclo 29 -> 28) y lo que se paga de incentivo (mes), por trabajador
+    # --- Vista simple: lo que se descuenta (ciclo de cada trabajador) y lo que se paga de incentivo (mes), por trabajador
     _hoy_liq = sh.hoy_local()
     _c_cerr, _c_curso = cuadre.ciclo_cerrado(_hoy_liq), cuadre.ciclo_en_curso(_hoy_liq)
     try:
@@ -3391,8 +3396,8 @@ with tab_liquidacion:
         ),
         horizontal=True,
         key="liq_ciclo",
-        help="El descuento por diferencias va, por defecto, del 29 al 28 y se aplica en el pago del día 1. Quien tenga ciclo propio "
-             "(pestaña Personal) se liquida con el suyo. Los incentivos van aparte, por mes.",
+        help="El descuento por diferencias se liquida con el ciclo de cada trabajador (corte y día de pago, en la pestaña Personal); "
+             "quien no lo tenga configurado va por mes calendario. Los incentivos van aparte, por mes.",
     )
     try:
         try:
@@ -3417,6 +3422,15 @@ with tab_liquidacion:
             else:
                 _falta = "hoy es el corte" if _g["dias_para_corte"] == 0 else f"faltan {_g['dias_para_corte']} día(s) para el corte"
                 st.info(f"⏳ {_pref}Ciclo {_g['etiqueta']} en curso: {_falta}. Los montos son provisionales.")
+        try:
+            _libres_liq = rp.sin_ciclo_configurado(sh.get_personal_df())
+        except Exception:
+            _libres_liq = []
+        if _libres_liq:
+            st.warning(
+                f"📅 {len(_libres_liq)} trabajador(es) sin ciclo configurado ({', '.join(_libres_liq[:8])}"
+                f"{'…' if len(_libres_liq) > 8 else ''}): se les liquida por mes calendario. Fija su corte y día de pago en la pestaña Personal."
+            )
         if _info["pendientes"]:
             st.warning(
                 f"⚠️ Hay {_info['pendientes']} diferencia(s) sin autorizar en este ciclo: cuentan tal cual en el descuento. "
