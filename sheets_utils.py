@@ -124,6 +124,15 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     marcar_autorizados,
     solicitudes_en_ventana,
     patrones_en_items,
+    MOTIVOS_AUTORIZACION,
+    ACCION_AUTORIZO,
+    ACCION_RECHAZO,
+    ACCION_REABRIO,
+    CLASE_CORTE,
+    CLASE_ENTREGA,
+    rechazadas_de,
+    caso_de_diferencia,
+    diferencias_abiertas,
 )
 
 # Los "scopes" son los permisos que le pedimos a Google. Sin el permiso
@@ -1654,11 +1663,25 @@ COLUMNAS_AJUSTES = [
 ]
 
 
-def guardar_ajuste(datos: dict) -> None:
+def guardar_ajuste(datos: dict, origen: str = "Dashboard") -> None:
+    """Guarda un ajuste (diferencia AUTORIZADA) y deja constancia en la hoja Auditoria: quien, desde donde (`origen`) y cuando.
+    `datos` puede traer ademas `id_caso` (el id del Cierre de esa diferencia) y `quien_id` (el id de Telegram): solo van a la
+    auditoria."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_AJUSTES, COLUMNAS_AJUSTES)
     fila = [datos.get(col, "") for col in COLUMNAS_AJUSTES]
     ws.append_row(fila)
     get_ajustes_df.clear()
+    try:
+        turno = str(datos.get("turno", "")).strip()
+        registrar_auditoria({
+            "accion": ACCION_AUTORIZO, "origen": origen, "quien": datos.get("autorizado_por", ""),
+            "quien_id": datos.get("quien_id", ""), "tipo": "Corte" if turno else "Entrega de caja",
+            "id_cierre": datos.get("id_caso") or datos.get("salto_id_cierre", ""), "local": datos.get("local", ""),
+            "fecha": datos.get("fecha", ""), "monto": datos.get("monto", ""),
+            "detalle": str(datos.get("motivo", "")) + (f" · turno {turno}" if turno else ""),
+        })
+    except Exception:
+        pass  # la auditoria no debe impedir que el ajuste quede guardado (ya esta en la hoja Ajustes con su autor)
 
 
 def actualizar_repuso_ajuste(id_ajuste: str, repuso: str) -> None:
@@ -1748,13 +1771,40 @@ def telegram_chat_ids() -> list[str]:
     return vistos
 
 
+def telegram_autorizadores() -> list[str]:
+    """Los ids de USUARIO de Telegram que pueden autorizar o rechazar diferencias con los botones (TELEGRAM_AUTORIZADORES, separados
+    por coma). Cada persona lo ve escribiendo /id al bot. Sin esa variable no salen botones y nadie autoriza desde Telegram."""
+    crudo = _secreto("telegram_autorizadores", "TELEGRAM_AUTORIZADORES")
+    vistos: list[str] = []
+    for parte in crudo.replace(";", ",").replace(" ", ",").split(","):
+        parte = parte.strip()
+        if parte and parte not in vistos:
+            vistos.append(parte)
+    return vistos
+
+
+def botones_de_diferencia(alerta: dict) -> dict | None:
+    """Los botones Autorizar / Rechazar de una alerta de diferencia (o None si no se sabe de que diferencia es)."""
+    id_cierre = str(alerta.get("id_cierre", "")).strip()
+    if not id_cierre:
+        return None
+    clase = CLASE_CORTE if alerta.get("clase") == "corte" else CLASE_ENTREGA
+    return {"inline_keyboard": [[
+        {"text": "✅ Autorizar", "callback_data": f"aut|{clase}|{id_cierre}"},
+        {"text": "❌ Rechazar", "callback_data": f"rec|{clase}|{id_cierre}"},
+    ]]}
+
+
 def telegram_configurado() -> bool:
     return bool(_secreto("telegram_token", "TELEGRAM_BOT_TOKEN") and telegram_chat_ids())
 
 
-def _enviar_telegram(token: str, chat_id: str, texto: str) -> bool:
+def _enviar_telegram(token: str, chat_id: str, texto: str, botones: dict | None = None) -> bool:
     try:
-        cuerpo = urllib.parse.urlencode({"chat_id": chat_id, "text": texto}).encode()
+        campos = {"chat_id": chat_id, "text": texto}
+        if botones:
+            campos["reply_markup"] = json.dumps(botones)
+        cuerpo = urllib.parse.urlencode(campos).encode()
         pedido = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=cuerpo)
         with urllib.request.urlopen(pedido, timeout=8) as respuesta:
             return 200 <= respuesta.status < 300
@@ -1762,12 +1812,12 @@ def _enviar_telegram(token: str, chat_id: str, texto: str) -> bool:
         return False
 
 
-def _enviar_a_todos(token: str, chats: list[str], texto: str) -> tuple[list[str], list[str]]:
+def _enviar_a_todos(token: str, chats: list[str], texto: str, botones: dict | None = None) -> tuple[list[str], list[str]]:
     """Envia a cada chat por separado: si uno falla (bloqueo el bot, no toco Iniciar), los
     demas lo reciben igual. Devuelve (a quienes llego, a quienes no)."""
     llegaron, fallaron = [], []
     for chat in chats:
-        (llegaron if _enviar_telegram(token, chat, texto) else fallaron).append(chat)
+        (llegaron if _enviar_telegram(token, chat, texto, botones) else fallaron).append(chat)
     return llegaron, fallaron
 
 
@@ -1812,7 +1862,7 @@ def _enlace_dashboard() -> str:
 
 
 def _calcular_y_avisar(filas_previas: list[dict], nueva: dict, mapa: dict, umbral: float, enlace: str,
-                       token: str, chats: list[str]) -> None:
+                       token: str, chats: list[str], con_botones: bool = False) -> None:
     """Corre en un hilo aparte (ver _avisar_diferencia): arma las tablas, calcula el corte o el salto y, si
     supera el umbral, manda el aviso. Nunca lanza errores."""
     try:
@@ -1822,7 +1872,9 @@ def _calcular_y_avisar(filas_previas: list[dict], nueva: dict, mapa: dict, umbra
             unidos = [resolver_nombre(n, loc, mapa) for n, loc in zip(df["nombre"], df["local"])]
             df["nombre"] = _normalizar_nombre(pd.Series(unidos, index=df.index))
         for alerta in alertas_de_registro(df, str(nueva["id"]), umbral):
-            _enviar_a_todos(token, chats, texto_alerta_diferencia(alerta, enlace))
+            _enviar_a_todos(
+                token, chats, texto_alerta_diferencia(alerta, enlace), botones_de_diferencia(alerta) if con_botones else None
+            )
     except Exception:
         pass  # el aviso es un extra: nunca debe afectar a nada
 
@@ -1842,7 +1894,8 @@ def _avisar_diferencia(filas_previas: list[dict], nueva: dict) -> None:
         mapa = {}
     threading.Thread(
         target=_calcular_y_avisar,
-        args=(list(filas_previas), dict(nueva), mapa, umbral_alerta_diferencia(), _enlace_dashboard(), token, chats),
+        args=(list(filas_previas), dict(nueva), mapa, umbral_alerta_diferencia(), _enlace_dashboard(), token, chats,
+              bool(telegram_autorizadores())),
         daemon=True,
     ).start()
 
@@ -2308,3 +2361,32 @@ def conformidades_pendientes(df: pd.DataFrame, local: str, persona: str) -> pd.D
         calcular_cortes_cache(propios, ["local", "fecha", "turno"]), calcular_saltos_cache(propios), get_ajustes_df()
     )
     return pendientes_de_conformidad(cortes, saltos, persona, get_conformidades_df(), ahora_local().replace(tzinfo=None))
+
+
+# ---------------------------------------------------------------------
+# Auditoria: quien autorizo, rechazo o reabrio una diferencia, desde donde y cuando (nunca se borra ni se edita)
+# ---------------------------------------------------------------------
+NOMBRE_HOJA_AUDITORIA = "Auditoria"
+COLUMNAS_AUDITORIA = [
+    "id", "timestamp", "accion", "origen", "quien", "quien_id", "tipo", "id_cierre", "local", "fecha", "monto", "detalle",
+]
+
+
+def registrar_auditoria(datos: dict) -> None:
+    """Agrega una fila a la hoja Auditoria. `datos`: accion, origen, quien, quien_id, tipo, id_cierre, local, fecha, monto, detalle."""
+    ws = _get_or_create_worksheet(NOMBRE_HOJA_AUDITORIA, COLUMNAS_AUDITORIA)
+    fila = {"id": nuevo_id(), "timestamp": _ahora_iso(), **datos}
+    ws.append_row([str(fila.get(c, "")) for c in COLUMNAS_AUDITORIA])
+    get_auditoria_df.clear()
+
+
+@st.cache_data(ttl=TTL_DATOS, show_spinner=False)
+def get_auditoria_df() -> pd.DataFrame:
+    ws = _get_or_create_worksheet(NOMBRE_HOJA_AUDITORIA, COLUMNAS_AUDITORIA)
+    df = pd.DataFrame(ws.get_all_records(numericise_ignore=["all"]), columns=COLUMNAS_AUDITORIA)
+    if df.empty:
+        return df
+    df = _texto_seguro(df, {"timestamp", "monto"})
+    df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+    df["monto"] = pd.to_numeric(df["monto"], errors="coerce")
+    return df.sort_values("timestamp", ascending=False).reset_index(drop=True)

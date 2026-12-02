@@ -115,7 +115,9 @@ AYUDA = (
     "🔔 Además te aviso solo: diferencias grandes, pedidos nuevos, fallas reportadas (y te recuerdo si nadie las atiende), "
     "turnos sin cerrar, un resumen cada noche, el PDF de diferencias el día 29 de cada mes, "
     "la liquidación de todos los trabajadores el último día de cada mes y la definitiva el día 3.\n"
-    "🆔 /id — tu número de chat"
+    "✅ Si tu id de usuario está en la lista de autorizadores, las alertas de diferencias traen botones para <b>autorizar</b> o "
+    "<b>rechazar</b> sin entrar al Dashboard. Escribe /id para ver tu id.\n"
+    "🆔 /id — tu número de chat y tu id de usuario"
 )
 
 

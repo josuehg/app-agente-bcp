@@ -264,7 +264,8 @@ def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
 NOMBRE_BOT = ""  # usuario del bot (sin @); se lee de Telegram al arrancar. Sirve para ignorar "/cmd@otro_bot" en grupos.
 
 
-def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bool = True, nombre_bot: str = "") -> "str | Documento | None":
+def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bool = True, nombre_bot: str = "",
+                     usuario_id=None) -> "str | Documento | None":
     """Que responder a un mensaje (None = no responder; un Documento = mandar un archivo). Funcion pura respecto
     de Telegram: la usan el bot y las pruebas.
 
@@ -281,8 +282,13 @@ def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bo
         return None  # el comando es para otro bot del grupo
     if comando == "id" or str(chat_id) not in autorizados:
         base = f"🆔 Tu chat id es <code>{chat_id}</code>."
+        if usuario_id is not None:
+            base += f"\n👤 Tu id de usuario es <code>{usuario_id}</code>."
         if str(chat_id) in autorizados:
-            return base + "\nEste chat sí está autorizado para recibir alertas y usar los comandos."
+            extra = "\nEste chat sí está autorizado para recibir alertas y usar los comandos."
+            if usuario_id is not None and str(usuario_id) in sh.telegram_autorizadores():
+                extra += "\n✅ Tú puedes autorizar y rechazar diferencias con los botones de las alertas."
+            return base + extra
         return base + "\nPásaselo al administrador para que lo agregue y puedas usar el bot."
     try:
         return generar_respuesta(comando, argumento.strip())
@@ -299,12 +305,155 @@ def atender(token: str, update: dict) -> None:
         return
     chat_id = msg["chat"]["id"]
     es_privado = msg["chat"].get("type", "private") == "private"
-    respuesta = procesar_mensaje(chat_id, msg.get("text", ""), sh.telegram_chat_ids(), es_privado, NOMBRE_BOT)
+    respuesta = procesar_mensaje(
+        chat_id, msg.get("text", ""), sh.telegram_chat_ids(), es_privado, NOMBRE_BOT, (msg.get("from") or {}).get("id")
+    )
     if isinstance(respuesta, Documento):
         if not enviar_documento(token, chat_id, respuesta):
             enviar(token, chat_id, "⚠️ Armé el PDF pero Telegram no me dejó enviarlo. Intenta de nuevo en un minuto.")
     elif respuesta:
         enviar(token, chat_id, respuesta)
+
+
+# ---------------------------------------------------------------------
+# Botones de las alertas: AUTORIZAR o RECHAZAR una diferencia desde Telegram
+#
+# Solo pueden los ids de usuario de TELEGRAM_AUTORIZADORES (el resto del grupo ve las alertas, pero el boton le responde que no tiene
+# permiso). Telegram dice quien toco el boton, asi que la autorizacion queda a su nombre y con su id en la hoja Auditoria.
+#   ✅ Autorizar -> pregunta el motivo (4 opciones) -> guarda el MISMO ajuste que el Dashboard (la diferencia pasa a "Autorizada").
+#   ❌ Rechazar  -> queda registrado que NO se autoriza: se descuenta.
+# Siempre se mira el estado ACTUAL antes de decidir (otra persona pudo haberla resuelto) y la alerta se edita para mostrar el resultado.
+# ---------------------------------------------------------------------
+MARCA_MOTIVO = "\n\n¿Con qué motivo autorizas?"
+QUITAR_BOTONES = {"inline_keyboard": []}
+
+
+def _botones_originales(clase: str, id_cierre: str) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "✅ Autorizar", "callback_data": f"aut|{clase}|{id_cierre}"},
+        {"text": "❌ Rechazar", "callback_data": f"rec|{clase}|{id_cierre}"},
+    ]]}
+
+
+def _botones_motivos(clase: str, id_cierre: str) -> dict:
+    filas = [[{"text": m, "callback_data": f"mot|{i}|{clase}|{id_cierre}"}] for i, m in enumerate(sh.MOTIVOS_AUTORIZACION)]
+    filas.append([{"text": "↩️ Cancelar", "callback_data": f"cnl|{clase}|{id_cierre}"}])
+    return {"inline_keyboard": filas}
+
+
+def _nombre_de(usuario: dict) -> str:
+    nombre = " ".join(x for x in (usuario.get("first_name"), usuario.get("last_name")) if x)
+    return nombre or usuario.get("username") or str(usuario.get("id", ""))
+
+
+def _partes_del_boton(data) -> tuple[str, str, str, str]:
+    """(accion, indice del motivo, clase, id_cierre) de lo que trae un boton; vacios si no es valido."""
+    partes = str(data or "").split("|")
+    if partes[0] == "mot" and len(partes) == 4:
+        return "mot", partes[1], partes[2], partes[3]
+    if partes[0] in ("aut", "rec", "cnl") and len(partes) == 3:
+        return partes[0], "", partes[1], partes[2]
+    return "", "", "", ""
+
+
+def decidir_boton(data, usuario: dict, autorizadores: list[str], caso: dict | None, rechazada: bool, texto: str, ahora) -> dict:
+    """Que hacer con un boton tocado. Devuelve {toast, alerta (ventana de aviso), editar (texto nuevo o None), botones (o None),
+    efectos: [('ajuste', datos) | ('auditoria', datos)]}. No escribe nada: lo hace atender_boton con lo que devuelve esto."""
+    accion, indice, clase, id_cierre = _partes_del_boton(data)
+    uid = str(usuario.get("id", ""))
+    nombre = _nombre_de(usuario)
+    if not accion:
+        return {"toast": "Ese botón ya no es válido.", "alerta": True}
+    if uid not in autorizadores:
+        return {"toast": "No tienes permiso para autorizar diferencias. Escribe /id y pásale tu id de usuario al administrador.",
+                "alerta": True}
+    if caso is None:
+        return {"toast": "No encontré esa diferencia (¿se borró el registro?).", "alerta": True}
+    base = str(texto or "").split(MARCA_MOTIVO)[0]
+    resuelta = bool(caso["autorizado"]) or abs(caso["restante"]) <= sh.UMBRAL_VERDE
+    hora = f"{ahora:%d/%m %H:%M}"
+    if accion == "cnl":
+        return {"toast": "Cancelado.", "editar": base, "botones": _botones_originales(clase, id_cierre)}
+    if resuelta:
+        if accion == "rec":
+            return {"toast": "Esa diferencia ya está autorizada: no se puede rechazar desde aquí.", "alerta": True}
+        return {"toast": "Ya estaba autorizada.", "editar": base + "\n\nℹ️ Esta diferencia ya estaba autorizada.", "botones": QUITAR_BOTONES}
+    if accion == "aut":
+        return {"toast": "Elige el motivo.", "editar": base + MARCA_MOTIVO, "botones": _botones_motivos(clase, id_cierre)}
+    if accion == "mot":
+        try:
+            motivo = sh.MOTIVOS_AUTORIZACION[int(indice)]
+        except (ValueError, IndexError):
+            return {"toast": "Ese motivo ya no es válido.", "alerta": True}
+        ajuste = {
+            **caso["ajuste"], "monto": caso["restante"], "motivo": f"{motivo} (desde Telegram)",
+            "autorizado_por": f"{nombre} (Telegram)", "repuso": "", "id_caso": caso["id_cierre"], "quien_id": uid,
+        }
+        return {
+            "toast": "Autorizada ✅", "editar": f"{base}\n\n✅ Autorizada por {nombre} · {motivo} · {hora}", "botones": QUITAR_BOTONES,
+            "efectos": [("ajuste", ajuste)],
+        }
+    # accion == "rec"
+    if rechazada:
+        return {"toast": "Ya estaba rechazada.", "editar": base + "\n\nℹ️ Esta diferencia ya estaba rechazada.", "botones": QUITAR_BOTONES}
+    auditoria = {
+        "accion": sh.ACCION_RECHAZO, "origen": "Telegram", "quien": nombre, "quien_id": uid, "tipo": caso["tipo"],
+        "id_cierre": caso["id_cierre"], "local": caso["local"], "fecha": caso["fecha"].isoformat(), "monto": caso["diferencia"],
+        "detalle": "No se autoriza: se descuenta (rechazada desde Telegram)",
+    }
+    return {
+        "toast": "Rechazada: se descuenta.", "editar": f"{base}\n\n❌ Rechazada por {nombre}: se descuenta · {hora}",
+        "botones": QUITAR_BOTONES, "efectos": [("auditoria", auditoria)],
+    }
+
+
+def _ejecutar_efectos(efectos: list, ahora) -> None:
+    for tipo, datos in efectos:
+        if tipo == "ajuste":
+            sh.guardar_ajuste({"id": sh.nuevo_id(), "timestamp": ahora.isoformat(timespec="seconds"), **datos}, origen="Telegram")
+        else:
+            sh.registrar_auditoria(datos)
+
+
+def atender_boton(token: str, update: dict) -> None:
+    """Un boton tocado en una alerta (update de tipo callback_query)."""
+    cq = update.get("callback_query") or {}
+    usuario = cq.get("from") or {}
+    mensaje = cq.get("message") or {}
+    chat_id, mensaje_id = (mensaje.get("chat") or {}).get("id"), mensaje.get("message_id")
+    _, _, clase, id_cierre = _partes_del_boton(cq.get("data"))
+
+    def responder(texto: str, alerta: bool = False) -> None:
+        llamar(token, "answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": texto, "show_alert": "true" if alerta else "false"})
+
+    ahora = sh.ahora_local().replace(tzinfo=None)
+    caso, rechazada = None, False
+    if str(usuario.get("id", "")) in sh.telegram_autorizadores() and clase and id_cierre:
+        try:
+            sh.get_ajustes_df.clear()
+            sh.get_auditoria_df.clear()
+            registros = _fresco(sh.get_registros_df)
+            caso = sh.caso_de_diferencia(registros, sh.get_ajustes_df(), clase, id_cierre)
+            rechazada = bool(caso) and (caso["tipo"], id_cierre) in sh.rechazadas_de(sh.get_auditoria_df())
+        except Exception as e:
+            log(f"boton: no pude leer los datos ({type(e).__name__}: {e})")
+            responder("No pude leer los datos (Google está ocupado). Intenta de nuevo en un momento.", True)
+            return
+    r = decidir_boton(cq.get("data"), usuario, sh.telegram_autorizadores(), caso, rechazada, mensaje.get("text", ""), ahora)
+    try:
+        _ejecutar_efectos(r.get("efectos", []), ahora)
+    except Exception as e:
+        log(f"boton: no pude guardar ({type(e).__name__}: {e})")
+        responder("No se pudo guardar (Google está ocupado). Intenta de nuevo en un momento.", True)
+        return
+    responder(r.get("toast", ""), bool(r.get("alerta")))
+    if r.get("editar") is not None and chat_id is not None and mensaje_id is not None:
+        llamar(token, "editMessageText", {
+            "chat_id": chat_id, "message_id": mensaje_id, "text": r["editar"],
+            "reply_markup": json.dumps(r.get("botones") if r.get("botones") is not None else QUITAR_BOTONES),
+        })
+    if r.get("efectos"):
+        log(f"diferencia {r['efectos'][0][0]} por {_nombre_de(usuario)} ({usuario.get('id')}): caso {id_cierre}")
 
 
 # ---------------------------------------------------------------------
@@ -629,7 +778,7 @@ def main() -> None:
             programador.tick()
         except Exception as e:
             log(f"avisos programados: {type(e).__name__}: {e}")
-        datos = {"timeout": 30, "allowed_updates": json.dumps(["message", "edited_message"])}
+        datos = {"timeout": 30, "allowed_updates": json.dumps(["message", "edited_message", "callback_query"])}
         if offset:
             datos["offset"] = offset
         actualizaciones, error = llamar(token, "getUpdates", datos, timeout=45)
@@ -640,7 +789,10 @@ def main() -> None:
         for upd in actualizaciones or []:
             offset = upd["update_id"] + 1
             try:
-                atender(token, upd)
+                if "callback_query" in upd:
+                    atender_boton(token, upd)
+                else:
+                    atender(token, upd)
             except Exception as e:
                 log(f"error atendiendo un mensaje: {type(e).__name__}: {e}")
 

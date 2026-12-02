@@ -1020,6 +1020,7 @@ def alertas_de_registro(registros: pd.DataFrame, id_nuevo, umbral: float = UMBRA
                     alertas.append(
                         {
                             "clase": "corte",
+                            "id_cierre": str(c["id_cierre"]),
                             "local": c["local"],
                             "fecha": c["fecha"],
                             "turno": c["turno"],
@@ -1046,6 +1047,7 @@ def alertas_de_registro(registros: pd.DataFrame, id_nuevo, umbral: float = UMBRA
                     alertas.append(
                         {
                             "clase": "entre_cierres",
+                            "id_cierre": str(s["id_cierre"]),
                             "local": s["local"],
                             "fecha_cierre": s["fecha_cierre"],
                             "turno_cierre": s["turno_cierre"],
@@ -1741,3 +1743,101 @@ def patrones_en_items(items: pd.DataFrame, minimo: int = MINIMO_PATRON) -> list[
             "repetido": max(repetidos, key=lambda x: (x[1], x[0])) if repetidos else None,
         })
     return sorted(salida, key=lambda p: (-p["n"], -p["faltantes"]))
+
+
+# ---------------------------------------------------------------------
+# Decisiones sobre una diferencia: AUTORIZAR (queda un ajuste, como en el Dashboard), RECHAZAR (se descuenta) y quedar en la
+# hoja de AUDITORIA con quien, desde donde y cuando. Un "caso" es una diferencia: un corte (se identifica por el id de su Cierre) o
+# una entrega de caja (tambien por el id del Cierre que la origina).
+# ---------------------------------------------------------------------
+MOTIVOS_AUTORIZACION = [
+    "Retiro o ingreso autorizado por administración",
+    "Error de registro ya corregido",
+    "Explicado por el trabajador",
+    "Lo asume la empresa",
+]
+ACCION_AUTORIZO, ACCION_RECHAZO, ACCION_REABRIO = "Autorizó", "Rechazó", "Reabrió"
+CLASE_CORTE, CLASE_ENTREGA = "c", "e"  # como viajan en los botones de Telegram
+COLUMNAS_ABIERTAS = ["clase", "tipo", "id_cierre", "local", "fecha", "persona", "diferencia", "momento", "detalle"]
+
+
+def rechazadas_de(auditoria) -> set:
+    """Los casos (tipo, id_cierre) cuya ULTIMA decision registrada es 'Rechazó' (si despues se autorizo o reabrio, ya no)."""
+    if auditoria is None or auditoria.empty:
+        return set()
+    ultimas: dict = {}
+    for _, f in auditoria.sort_values("timestamp", kind="stable").iterrows():
+        id_cierre = str(f.get("id_cierre", "") or "").strip()
+        if id_cierre:
+            ultimas[(str(f.get("tipo", "")).strip(), id_cierre)] = str(f.get("accion", "")).strip()
+    return {clave for clave, accion in ultimas.items() if accion == ACCION_RECHAZO}
+
+
+def caso_de_diferencia(registros: pd.DataFrame, ajustes, clase: str, id_cierre) -> dict | None:
+    """Los datos de UNA diferencia, tal como estan ahora (con lo ya autorizado): quien, cuanto, cuanto falta por explicar y el
+    ajuste que la autorizaria. `clase`: 'c' (corte) o 'e' (entrega). None si no se encuentra."""
+    id_cierre = str(id_cierre or "").strip()
+    if registros is None or registros.empty or not id_cierre:
+        return None
+    fila = registros[registros["id"].astype(str) == id_cierre]
+    if fila.empty:
+        return None
+    de_local = registros[registros["local"] == fila.iloc[-1]["local"]]
+    cortes, saltos = marcar_autorizados(calcular_cortes(de_local, ["local", "fecha", "turno"]), calcular_saltos(de_local), ajustes)
+    if clase == CLASE_CORTE:
+        sel = cortes[cortes["id_cierre"].astype(str) == id_cierre] if not cortes.empty else cortes
+        if sel.empty:
+            return None
+        c = sel.iloc[-1]
+        return {
+            "clase": clase, "tipo": "Corte", "id_cierre": id_cierre, "local": c["local"], "fecha": c["fecha"], "turno": c["turno"],
+            "persona": c["nombre"], "diferencia": _num(c["diferencia"]), "restante": round(_num(c["_restante"]), 2),
+            "autorizado": bool(c["_autorizado"]),
+            "ajuste": {"local": c["local"], "fecha": c["fecha"].isoformat(), "turno": c["turno"], "salto_id_cierre": ""},
+        }
+    if clase == CLASE_ENTREGA:
+        sel = saltos[saltos["id_cierre"].astype(str) == id_cierre] if not saltos.empty else saltos
+        if sel.empty:
+            return None
+        s = sel.iloc[-1]
+        return {
+            "clase": clase, "tipo": "Entrega de caja", "id_cierre": id_cierre, "local": s["local"], "fecha": s["fecha_cierre"],
+            "turno": s["turno_cierre"], "persona": s["nombre_cierre"], "diferencia": _num(s["diferencia"]),
+            "restante": round(_num(s["_restante"]), 2), "autorizado": bool(s["_autorizado"]),
+            "ajuste": {"local": s["local"], "fecha": s["fecha_cierre"].isoformat(), "turno": "", "salto_id_cierre": id_cierre},
+        }
+    return None
+
+
+def diferencias_abiertas(cortes, saltos, rechazadas: set, umbral: float = UMBRAL_ALERTA_DIFERENCIA) -> pd.DataFrame:
+    """Las diferencias de mas de `umbral` que NO estan autorizadas ni rechazadas (siguen abiertas), con el momento en que se
+    detectaron (el Cierre para un corte; la Apertura para una entrega). `cortes` y `saltos` vienen de marcar_autorizados()."""
+    filas = []
+    if cortes is not None and not cortes.empty:
+        for _, c in cortes.iterrows():
+            id_c = str(c.get("id_cierre", "") or "")
+            if pd.isna(c["diferencia"]) or abs(float(c["diferencia"])) <= umbral or bool(c.get("_autorizado", False)):
+                continue
+            if ("Corte", id_c) in rechazadas:
+                continue
+            filas.append({
+                "clase": CLASE_CORTE, "tipo": "Corte", "id_cierre": id_c, "local": c["local"], "fecha": c["fecha"],
+                "persona": c["nombre"], "diferencia": float(c["diferencia"]),
+                "momento": _momento(c["fecha"], c.get("hora_cierre")), "detalle": f"{c['turno']} · corte {c['corte']}",
+            })
+    if saltos is not None and not saltos.empty:
+        for _, s in saltos.iterrows():
+            id_c = str(s.get("id_cierre", "") or "")
+            if pd.isna(s["diferencia"]) or abs(float(s["diferencia"])) <= umbral or bool(s.get("_autorizado", False)):
+                continue
+            if ("Entrega de caja", id_c) in rechazadas:
+                continue
+            filas.append({
+                "clase": CLASE_ENTREGA, "tipo": "Entrega de caja", "id_cierre": id_c, "local": s["local"], "fecha": s["fecha_cierre"],
+                "persona": s["nombre_cierre"], "diferencia": float(s["diferencia"]),
+                "momento": _momento(s["fecha_apertura"], s.get("hora_apertura")),
+                "detalle": f"cierre {s['turno_cierre']} → apertura {s['turno_apertura']}",
+            })
+    if not filas:
+        return pd.DataFrame(columns=COLUMNAS_ABIERTAS)
+    return pd.DataFrame(filas, columns=COLUMNAS_ABIERTAS).sort_values("momento", kind="stable").reset_index(drop=True)
