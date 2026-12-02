@@ -1090,7 +1090,8 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
 # unir variantes del mismo nombre y desambiguar "Ana" segun el local.
 # ---------------------------------------------------------------------
 NOMBRE_HOJA_PERSONAL = "Personal"
-COLUMNAS_PERSONAL = ["nombre", "local", "alias", "activo"]
+COLUMNAS_PERSONAL = ["nombre", "local", "alias", "activo", "dia_corte", "dia_pago"]
+# dia_corte / dia_pago (opcionales): el ciclo de descuentos de esa persona. Vacios = 28 y 1 (ver cuadre.normalizar_ciclo).
 
 
 def guardar_persona(datos: dict) -> None:
@@ -1119,14 +1120,16 @@ def eliminar_persona(nombre_orig: str, local_orig: str) -> None:
 
 
 def actualizar_persona(nombre_orig: str, local_orig: str, datos: dict) -> None:
-    """Cambia la fila de Personal que coincide con (nombre, local) originales."""
+    """Cambia la fila de Personal que coincide con (nombre, local) originales. Lo que `datos` no traiga (por ejemplo el ciclo
+    de pago) se queda como estaba."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_PERSONAL, COLUMNAS_PERSONAL)
     filas = ws.get_all_values()
     for numero, fila in enumerate(filas[1:], start=2):
         if (fila + ["", ""])[0].strip() == nombre_orig and (fila + ["", ""])[1].strip() == local_orig:
+            actual = list(fila) + [""] * (len(COLUMNAS_PERSONAL) - len(fila))
             ws.update(
-                values=[[datos.get(col, "") for col in COLUMNAS_PERSONAL]],
-                range_name=f"A{numero}:D{numero}",
+                values=[[datos[col] if col in datos else actual[i] for i, col in enumerate(COLUMNAS_PERSONAL)]],
+                range_name=f"A{numero}:{gspread.utils.rowcol_to_a1(numero, len(COLUMNAS_PERSONAL))[:-len(str(numero))]}{numero}",
             )
             get_personal_df.clear()
             get_registros_df.clear()
@@ -1134,6 +1137,12 @@ def actualizar_persona(nombre_orig: str, local_orig: str, datos: dict) -> None:
             get_encuestas_df.clear()
             return
     raise ValueError("No se encontró a esa persona en la hoja Personal.")
+
+
+def guardar_ciclo_persona(nombre: str, local: str, dia_corte, dia_pago) -> None:
+    """Fija el ciclo de descuentos de una persona (dia de corte y dia de pago; vacios = el de siempre, 28 y 1)."""
+    actualizar_persona(nombre, local, {"dia_corte": "" if dia_corte in (None, "") else int(dia_corte),
+                                       "dia_pago": "" if dia_pago in (None, "") else int(dia_pago)})
 
 
 @st.cache_data(ttl=TTL_DATOS, show_spinner=False)

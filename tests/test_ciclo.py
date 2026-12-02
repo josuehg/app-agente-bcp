@@ -119,24 +119,31 @@ def _prog(monkeypatch):
 
     monkeypatch.delenv("LIQUIDACION_DIA", raising=False)
     monkeypatch.delenv("LIQUIDACION_FINAL_DIA", raising=False)
+    monkeypatch.setattr(bot, "_personal_df", lambda: None)             # sin ciclos propios, salvo que la prueba los ponga
     monkeypatch.setattr(bot, "generar_respuesta", lambda comando, arg: pedidos.append((comando, arg)) or "texto")
     monkeypatch.setattr(bot, "enviar_a_todos", lambda token, texto: enviados.append(texto))
     return prog, pedidos, enviados
 
 
-def test_la_liquidacion_del_ultimo_dia_es_la_del_ciclo_cerrado_y_no_antes_del_29(monkeypatch):
+def test_la_liquidacion_sale_la_vispera_del_pago_con_el_ciclo_cerrado(monkeypatch):
     prog, pedidos, _ = _prog(monkeypatch)
     prog._liquidacion(dt.datetime(2026, 11, 28, 22, 0))
     assert pedidos == []                                            # el ciclo recien cierra el 28
-    prog._liquidacion(dt.datetime(2026, 11, 30, 21, 30))           # el ultimo dia
-    assert pedidos == [("liquidacion", "ciclo")]
-    monkeypatch.setenv("LIQUIDACION_DIA", "25")                    # aunque la pongan el 25, espera al 29
-    prog, pedidos, _ = _prog(monkeypatch)
-    monkeypatch.setenv("LIQUIDACION_DIA", "25")
-    prog._liquidacion(dt.datetime(2026, 10, 27, 22, 0))
+    prog._liquidacion(dt.datetime(2026, 11, 30, 21, 29))           # la vispera del pago del 1, antes de las 21:30
     assert pedidos == []
-    prog._liquidacion(dt.datetime(2026, 10, 29, 22, 0))
+    prog._liquidacion(dt.datetime(2026, 11, 30, 21, 30))
     assert pedidos == [("liquidacion", "ciclo")]
+    prog._liquidacion(dt.datetime(2026, 12, 1, 9, 0))              # ya salio: no se repite
+    assert len(pedidos) == 1
+    prog, pedidos, _ = _prog(monkeypatch)
+    prog._liquidacion(dt.datetime(2026, 12, 1, 9, 0))              # el bot estaba apagado: sale al volver, hasta el dia del pago
+    assert pedidos == [("liquidacion", "ciclo")]
+    prog, pedidos, _ = _prog(monkeypatch)
+    prog._liquidacion(dt.datetime(2026, 12, 2, 9, 0))              # pero ya no despues del pago
+    assert pedidos == []
+    monkeypatch.setenv("LIQUIDACION_DIA", "off")
+    prog._liquidacion(dt.datetime(2026, 11, 30, 22, 0))
+    assert pedidos == []
 
 
 def test_la_segunda_liquidacion_del_dia_3_ya_no_sale_sola_y_si_se_prende_es_la_del_ciclo(monkeypatch):
@@ -208,3 +215,158 @@ def test_el_bot_recuerda_incidencias_y_solicitudes_a_las_24_h_y_anota_el_aviso(m
     prog._solicitudes(dt.datetime(2026, 10, 19, 9, 0))
     assert anotados == [("inc", "i1"), ("sol", "s1")]
     assert "Nadie ha tomado este caso" in enviados[0] and "Nadie la ha atendido" in enviados[1]
+
+
+
+# ---------------------------------------------------------------------
+# El ciclo PROPIO de cada trabajador (hoja Personal: dia_corte y dia_pago)
+# ---------------------------------------------------------------------
+def test_ciclo_con_cualquier_dia_de_corte():
+    assert cu.ciclo_cerrado(D(2026, 12, 1), 15)[:2] == (D(2026, 10, 16), D(2026, 11, 15))
+    assert cu.ciclo_en_curso(D(2026, 12, 1), 15)[:2] == (D(2026, 11, 16), D(2026, 12, 15))
+    # corte 31 = fin de mes: el ciclo es el mes calendario (en febrero, hasta el 28)
+    assert cu.ciclo_cerrado(D(2026, 12, 1), 31)[:2] == (D(2026, 11, 1), D(2026, 11, 30))
+    assert cu.ciclo_en_curso(D(2026, 12, 1), 31)[:2] == (D(2026, 12, 1), D(2026, 12, 31))
+    assert cu.ciclo_cerrado(D(2027, 3, 1), 31)[:2] == (D(2027, 2, 1), D(2027, 2, 28))
+    for corte in (1, 5, 15, 20, 28, 30, 31):                          # sin huecos ni solapes para ningun corte
+        d = D(2026, 12, 20)
+        for _ in range(400):
+            d += dt.timedelta(days=1)
+            _, fin_c, _ = cu.ciclo_cerrado(d, corte)
+            ini, fin, _ = cu.ciclo_en_curso(d, corte)
+            assert ini == fin_c + dt.timedelta(days=1) and fin >= ini and fin >= d - dt.timedelta(days=1), (corte, d)
+
+
+def test_el_dia_de_pago_y_los_valores_que_faltan():
+    assert cu.normalizar_ciclo() == (28, 1) and cu.normalizar_ciclo("", "") == (28, 1)
+    assert cu.normalizar_ciclo(None, 15) == (12, 15)          # solo se sabe cuando cobra: corte 3 dias antes
+    assert cu.normalizar_ciclo(None, 31) == (28, 31) and cu.normalizar_ciclo(None, 1) == (28, 1)
+    assert cu.normalizar_ciclo(15, None) == (15, 18) and cu.normalizar_ciclo(31, None) == (31, 1)
+    assert cu.normalizar_ciclo("fin de mes", 5) == (31, 5) and cu.normalizar_ciclo("x", "99") == (28, 1)
+    assert cu.fecha_pago(D(2026, 11, 28), 1) == D(2026, 12, 1)
+    assert cu.fecha_pago(D(2026, 11, 15), 20) == D(2026, 11, 20)
+    assert cu.fecha_pago(D(2026, 11, 28), 31) == D(2026, 11, 30)    # 31 en un mes de 30 dias: el ultimo dia
+    assert cu.fecha_pago(D(2027, 1, 28), 31) == D(2027, 1, 31)
+    m = cu.momentos_del_ciclo(D(2026, 12, 1), 28, 1)
+    assert (m["fin"], m["dia_pago"], m["vispera"]) == (D(2026, 11, 28), D(2026, 12, 1), D(2026, 11, 30))
+
+
+def _personal_con_ciclos(**ciclos):
+    from tests import test_reportes as tr
+
+    p = tr._personal()
+    p["dia_corte"], p["dia_pago"] = "", ""
+    for nombre, (corte, pago) in ciclos.items():
+        fila = {"nombre": nombre, "local": "Colon-H0715", "alias": "", "activo": "si", "dia_corte": corte, "dia_pago": pago}
+        p = pd.concat([p[p["nombre"] != nombre], pd.DataFrame([fila])], ignore_index=True)
+    return p
+
+
+def test_cada_trabajador_se_liquida_con_su_ciclo_y_su_dia_de_pago():
+    from tests import test_reportes as tr
+
+    personal = _personal_con_ciclos(Ana=("15", "20"))               # Ana: corte el 15, paga el 20; los demas, 28 y 1
+    tabla, info = rp.resumen_pago_ciclo(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), personal,
+                                        D(2026, 10, 18), "en_curso")
+    t = tabla.set_index("Trabajador")
+    assert t.loc["Ana", "Ciclo"] == "16 oct – 15 nov" and t.loc["Ana", "Se paga"] == "20/11"
+    assert t.loc["Maria", "Ciclo"] == "29 sep – 28 oct" and t.loc["Maria", "Se paga"] == "01/11"
+    assert round(t.loc["Ana", "A descontar (S/)"], 2) == 19.38           # el faltante del 18/10 cae en SU ciclo en curso
+    assert [g["nombre_ciclo"] for g in info["grupos"]] == ["corte el 28, paga el 1", "corte el 15, paga el 20"]
+    assert info["grupos"][1]["dia_pago"] == D(2026, 11, 20) and info["grupos"][0]["dia_pago"] == D(2026, 11, 1)
+    assert round(info["total_descuento"], 2) == round(tabla["A descontar (S/)"].sum(), 2)
+    assert list(tabla.columns) == rp.COLUMNAS_PAGO_CICLO
+    # con el ciclo ya cerrado, el faltante del 18/10 todavia no entra en el de Ana (16 sep - 15 oct)
+    cerrado, info2 = rp.resumen_pago_ciclo(tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), personal,
+                                           D(2026, 10, 18), "cerrado")
+    c = cerrado.set_index("Trabajador")
+    assert c.loc["Ana", "A descontar (S/)"] == 0.0 and c.loc["Ana", "Ciclo"] == "16 sep – 15 oct"
+    assert info2["grupos"][1]["etiqueta"] == "16 sep – 15 oct 2026"
+
+
+def test_sin_ciclos_propios_todo_sigue_igual_que_antes():
+    tabla, info = _pagos()
+    assert len(info["grupos"]) == 1 and set(tabla["Ciclo"]) == {"29 sep – 28 oct"} and set(tabla["Se paga"]) == {"01/11"}
+    assert rp.grupos_de_ciclo(None) == [(28, 1)] and rp.ciclos_por_persona(None) == {}
+
+
+def test_la_liquidacion_del_bot_separa_un_bloque_por_ciclo():
+    from tests import test_reportes as tr
+
+    personal = _personal_con_ciclos(Ana=("15", "20"))
+    args = (tr._registros(), tr._config(), tr._encuestas(), tr._notas(), tr._ajustes(), personal, D(2026, 10, 18))
+    txt = rp.reporte_liquidacion(*args, "ciclo_actual")
+    assert txt.count("Liquidación por trabajador") == 2 and "corte el 28, paga el 1 · se paga el 01/11" in txt
+    assert "corte el 15, paga el 20 · se paga el 20/11" in txt and "ciclo en curso 16 oct – 15 nov 2026" in txt
+    solo_ana = rp.reporte_liquidacion(*args, "ciclo_actual", "", None, (15, 20))
+    assert "<b>Ana</b>" in solo_ana and "Luis" not in solo_ana and "Liquidación por trabajador" in solo_ana
+    # filtrando por un nombre, solo sale el bloque de su ciclo
+    assert rp.reporte_liquidacion(*args, "ciclo_actual", "ana").count("Liquidación por trabajador") == 1
+    assert rp.reporte_liquidacion(*args, "mes").count("Liquidación por trabajador") == 1     # el mes calendario no cambia
+
+
+def test_el_scheduler_manda_cada_ciclo_en_su_fecha(monkeypatch):
+    import bot_telegram as bot
+
+    prog, pedidos, _ = _prog(monkeypatch)
+    monkeypatch.setattr(bot, "_personal_df", lambda: _personal_con_ciclos(Ana=("15", "20")))
+    guardado = []
+    monkeypatch.setattr(bot.sh, "guardar_estado_bot", lambda clave, valor, unico=True: guardado.append((clave, valor)))
+    prog._liquidacion(dt.datetime(2026, 11, 19, 21, 29))
+    assert pedidos == []
+    prog._liquidacion(dt.datetime(2026, 11, 19, 21, 30))             # la vispera del pago del 20 de Ana
+    assert pedidos == [("liquidacion", "ciclo @15-20")] and guardado == [("ultima_liquidacion_c15p20", "2026-11")]
+    prog._liquidacion(dt.datetime(2026, 11, 19, 22, 0))
+    assert len(pedidos) == 1                                          # no se repite
+    prog._liquidacion(dt.datetime(2026, 11, 30, 21, 30))             # y la vispera del 1 es la de los demas
+    assert pedidos[-1] == ("liquidacion", "ciclo @28-1") and guardado[-1] == ("ultima_liquidacion", "2026-11")
+
+
+def test_el_pdf_de_un_ciclo_propio_sale_el_dia_siguiente_al_corte_con_su_gente(monkeypatch):
+    from tests import test_informe as ti
+
+    prog, enviados, guardado = ti._programador(monkeypatch)
+    import bot_telegram as bot
+
+    monkeypatch.setattr(bot, "_personal_df", lambda: _personal_con_ciclos(Ana=("15", "20")))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 15, 12, 0))
+    assert enviados == []                                             # el corte de Ana es el 15: el PDF sale el 16
+    prog._pdf_diferencias(dt.datetime(2026, 10, 16, 10, 0))
+    assert [n for _, n in enviados] == ["diferencias_20260916_20261015.pdf"] * 2
+    assert guardado == [("ultimo_pdf_dif_c15p20", "2026-10")]
+    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 10, 0))          # y el de los demas, el 29 (con la clave de siempre)
+    assert guardado[-1] == ("ultimo_pdf_dif", "2026-10") and enviados[-1][1] == "diferencias_20260929_20261028.pdf"
+
+
+def test_la_hoja_del_cajero_usa_el_ciclo_de_esa_persona(monkeypatch):
+    from tests import test_informe as ti
+
+    bot = ti._bot_con_datos(monkeypatch)
+    datos = [ti._registros(), ti._ajustes()]
+    monkeypatch.setattr(bot, "_fresco", lambda *lectores: datos[: len(lectores)])
+    monkeypatch.setattr(bot, "_personal_df", lambda: _personal_con_ciclos(Ana=("15", "20")))
+    doc = bot._hoja_cajero("ana ciclo", ti.HOY)
+    assert doc.nombre.endswith("_20260916_20261015.pdf") and "16 sep – 15 oct 2026" in doc.texto
+    otro = bot._hoja_cajero("luis ciclo", ti.HOY)                      # sin ciclo propio: el de siempre
+    assert otro.nombre.endswith("_20260829_20260928.pdf")
+
+
+def test_actualizar_persona_no_borra_el_ciclo(monkeypatch):
+    import sheets_utils as sh
+
+    escrito = {}
+
+    class Hoja:
+        def get_all_values(self):
+            return [sh.COLUMNAS_PERSONAL, ["Ana", "Colon", "ana l", "si", "15", "20"]]
+
+        def update(self, values, range_name):
+            escrito["valores"], escrito["rango"] = values, range_name
+
+    monkeypatch.setattr(sh, "_get_or_create_worksheet", lambda nombre, columnas: Hoja())
+    for f in (sh.get_personal_df, sh.get_registros_df, sh.get_ajustes_df, sh.get_encuestas_df):
+        monkeypatch.setattr(f, "clear", lambda: None, raising=False)
+    sh.actualizar_persona("Ana", "Colon", {"nombre": "Ana", "local": "Colon", "alias": "ana l|ana", "activo": "si"})
+    assert escrito["valores"] == [["Ana", "Colon", "ana l|ana", "si", "15", "20"]] and escrito["rango"] == "A2:F2"
+    sh.guardar_ciclo_persona("Ana", "Colon", 31, "")
+    assert escrito["valores"] == [["Ana", "Colon", "ana l", "si", 31, ""]]

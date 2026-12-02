@@ -19,9 +19,13 @@ from datetime import date, timedelta
 import pandas as pd
 
 from cuadre import (
+    CICLO_POR_DEFECTO,
     ciclo_cerrado,
     ciclo_en_curso,
     dias_para_corte,
+    etiqueta_grupo_ciclo,
+    fecha_pago,
+    normalizar_ciclo,
     ESTADO_NO_SE_ABONA,
     ESTADO_PENDIENTE_PAGO,
     UMBRAL_ALERTA_DIFERENCIA,
@@ -117,6 +121,7 @@ AYUDA = (
     "• La liquidación de un trabajador o de un local:\n"
     "   <code>/liquidacion ana</code>\n"
     "   <code>/liquidacion ciclo colon</code>\n"
+    "   (cada trabajador va con SU ciclo: se fija en Dashboard → Personal)\n"
     "• Balance de otro período (hoy, semana, mes o anterior):\n"
     "   <code>/sucursales anterior</code>\n"
     "• Ranking de otro período (hoy, semana, mes o anterior):\n"
@@ -1092,8 +1097,52 @@ def tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, de
 
 
 COLUMNAS_PAGO_CICLO = [
-    "Trabajador", "Local", "Faltantes (S/)", "A descontar (S/)", "Incentivo a pagar (S/)", "Estado",
+    "Trabajador", "Local", "Ciclo", "Se paga", "Faltantes (S/)", "A descontar (S/)", "Incentivo a pagar (S/)", "Estado",
 ]
+
+
+# ---------------------------------------------------------------------
+# Ciclo propio de cada trabajador (hoja Personal: dia_corte y dia_pago). Sin configurar: corte 28, paga el 1.
+# ---------------------------------------------------------------------
+def ciclos_por_persona(personal) -> dict:
+    """{clave del nombre: (corte, pago)} de quienes tienen ciclo propio en la hoja Personal (los demas usan el de siempre)."""
+    mapa: dict = {}
+    if personal is None or personal.empty or "dia_corte" not in personal.columns:
+        return mapa
+    for _, r in personal.iterrows():
+        nombre = str(r["nombre"]).strip()
+        corte, pago = str(r.get("dia_corte", "")).strip(), str(r.get("dia_pago", "")).strip()
+        if nombre and (corte or pago):
+            mapa[_clave(nombre)] = normalizar_ciclo(corte, pago)
+    return mapa
+
+
+def ciclo_de_persona(personal_o_mapa, persona) -> tuple[int, int]:
+    """(corte, pago) de una persona."""
+    mapa = personal_o_mapa if isinstance(personal_o_mapa, dict) else ciclos_por_persona(personal_o_mapa)
+    return mapa.get(_clave(persona), CICLO_POR_DEFECTO)
+
+
+def grupos_de_ciclo(personal, personas=None) -> list[tuple[int, int]]:
+    """Los ciclos distintos en uso: el de siempre primero y luego los propios. Con `personas`, solo los que tienen a alguien."""
+    mapa = ciclos_por_persona(personal)
+    usados = {ciclo_de_persona(mapa, p) for p in personas} if personas is not None else set(mapa.values())
+    return [CICLO_POR_DEFECTO] + sorted(g for g in usados if g != CICLO_POR_DEFECTO)
+
+
+def _info_ciclo(hoy: date, grupo: tuple[int, int], cerrado: bool) -> dict:
+    corte, pago = grupo
+    c_desde, c_hasta, etiqueta = ciclo_cerrado(hoy, corte) if cerrado else ciclo_en_curso(hoy, corte)
+    dia_pago = fecha_pago(c_hasta, pago)
+    c_hasta = min(c_hasta, hoy)
+    mes_ini = c_hasta.replace(day=1)
+    mes_fin = min((mes_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1), hoy)
+    return {
+        "corte": corte, "pago": pago, "nombre_ciclo": etiqueta_grupo_ciclo(corte, pago),
+        "desde": c_desde, "hasta": c_hasta, "etiqueta": etiqueta, "cerrado": cerrado,
+        "dias_para_corte": 0 if cerrado else dias_para_corte(hoy, corte), "dia_pago": dia_pago,
+        "mes_incentivos": (mes_ini, mes_fin), "pendientes": 0, "total_descuento": 0.0, "total_incentivo": 0.0, "personas": 0,
+    }
 
 
 def _estado_pago(items: int, conformes: int) -> str:
@@ -1106,64 +1155,107 @@ def _estado_pago(items: int, conformes: int) -> str:
 
 def resumen_pago_ciclo(registros, config, encuestas, notas, ajustes, personal, hoy: date, ciclo: str = "cerrado",
                        conformidades=None, locales=None) -> tuple[pd.DataFrame, dict]:
-    """La vista SIMPLE de la liquidacion: una fila por trabajador con lo que se le DESCUENTA (diferencias del ciclo
-    29 -> 28, para aplicarlo en el pago del dia 1) y lo que se le PAGA de incentivo (mes calendario del fin del ciclo,
-    aparte). ciclo: 'cerrado' (el ultimo ciclo ya cerrado) o 'en_curso' (hasta hoy, provisional).
-    Devuelve (tabla, info) con info = desde, hasta, etiqueta, cerrado, dias_para_corte, dia_pago, mes_incentivos
-    (desde, hasta), pendientes (diferencias sin autorizar), total_descuento y total_incentivo."""
-    if ciclo == "en_curso":
-        c_desde, c_hasta, etiqueta = ciclo_en_curso(hoy)
-    else:
-        c_desde, c_hasta, etiqueta = ciclo_cerrado(hoy)
+    """La vista SIMPLE de la liquidacion: una fila por trabajador con lo que se le DESCUENTA (diferencias de SU ciclo: por
+    defecto 29 -> 28 para el pago del dia 1, o el que tenga en la hoja Personal) y lo que se le PAGA de incentivo (mes
+    calendario del fin del ciclo, aparte). ciclo: 'cerrado' (el ultimo ciclo ya cerrado) o 'en_curso' (hasta hoy, provisional).
+    Devuelve (tabla, info). info trae el ciclo del primer grupo (desde, hasta, etiqueta, cerrado, dias_para_corte, dia_pago,
+    mes_incentivos) y los totales de todos (pendientes = diferencias sin autorizar, total_descuento, total_incentivo);
+    info['grupos'] lista cada ciclo distinto con lo suyo."""
     cerrado = ciclo != "en_curso"
-    c_hasta = min(c_hasta, hoy)
-    mes_ini = c_hasta.replace(day=1)
-    mes_fin = min((mes_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1), hoy)
-    dia_pago = (c_hasta.replace(day=1) + timedelta(days=32)).replace(day=1)
-    info = {
-        "desde": c_desde, "hasta": c_hasta, "etiqueta": etiqueta, "cerrado": cerrado,
-        "dias_para_corte": 0 if cerrado else dias_para_corte(hoy), "dia_pago": dia_pago,
-        "mes_incentivos": (mes_ini, mes_fin), "pendientes": 0, "total_descuento": 0.0, "total_incentivo": 0.0,
-    }
+    mapa = ciclos_por_persona(personal)
+    grupos = grupos_de_ciclo(personal)
+    info = {**_info_ciclo(hoy, CICLO_POR_DEFECTO, cerrado), "grupos": []}
     vacio = pd.DataFrame(columns=COLUMNAS_PAGO_CICLO)
     if registros is None or registros.empty:
-        return vacio, info
+        return vacio, {**info, "grupos": [_info_ciclo(hoy, CICLO_POR_DEFECTO, cerrado)]}
     todos = sorted(registros["local"].unique())
     locales = list(locales) if locales else todos
-    desc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, c_desde, c_hasta, locales,
-                             conformidades=conformidades)
-    inc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, mes_ini, mes_fin, locales,
-                            conformidades=conformidades)
-    inc_por = inc.set_index("Persona")["Incentivo a pagar (S/)"].to_dict() if not inc.empty else {}
-    filas = []
-    for _, r in desc.iterrows():
-        filas.append({
-            "Trabajador": r["Persona"], "Local": r["Local"], "Faltantes (S/)": r["Faltantes (S/)"],
-            "A descontar (S/)": r["A descontar (S/)"], "Incentivo a pagar (S/)": float(inc_por.pop(r["Persona"], 0.0)),
-            "Estado": _estado_pago(int(r["Ítems"]), int(r["Conformes"])),
-        })
-    for persona, monto in inc_por.items():  # cobra incentivo pero no figura en el ciclo de descuentos
-        if monto:
-            filas.append({"Trabajador": persona, "Local": "", "Faltantes (S/)": 0.0, "A descontar (S/)": 0.0,
-                          "Incentivo a pagar (S/)": float(monto), "Estado": "✅ Sin diferencias"})
+    filas, grupos_info = [], []
+    for orden, g in enumerate(grupos):
+        gi = _info_ciclo(hoy, g, cerrado)
+        c_desde, c_hasta = gi["desde"], gi["hasta"]
+        mes_ini, mes_fin = gi["mes_incentivos"]
+        del_grupo = lambda p, g=g: ciclo_de_persona(mapa, p) == g  # noqa: E731
+        desc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, c_desde, c_hasta, locales,
+                                 conformidades=conformidades)
+        desc = desc[desc["Persona"].map(del_grupo)] if not desc.empty else desc
+        inc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, mes_ini, mes_fin, locales,
+                                conformidades=conformidades)
+        inc = inc[inc["Persona"].map(del_grupo)] if not inc.empty else inc
+        inc_por = inc.set_index("Persona")["Incentivo a pagar (S/)"].to_dict() if not inc.empty else {}
+        ciclo_txt, pago_txt = gi["etiqueta"].rsplit(" ", 1)[0], f"{gi['dia_pago']:%d/%m}"
+        n_antes = len(filas)
+        for _, r in desc.iterrows():
+            filas.append({
+                "Trabajador": r["Persona"], "Local": r["Local"], "Ciclo": ciclo_txt, "Se paga": pago_txt,
+                "Faltantes (S/)": r["Faltantes (S/)"], "A descontar (S/)": r["A descontar (S/)"],
+                "Incentivo a pagar (S/)": float(inc_por.pop(r["Persona"], 0.0)),
+                "Estado": _estado_pago(int(r["Ítems"]), int(r["Conformes"])), "_g": orden,
+            })
+        for persona, monto in inc_por.items():  # cobra incentivo pero no figura en el ciclo de descuentos
+            if monto:
+                filas.append({"Trabajador": persona, "Local": "", "Ciclo": ciclo_txt, "Se paga": pago_txt, "Faltantes (S/)": 0.0,
+                              "A descontar (S/)": 0.0, "Incentivo a pagar (S/)": float(monto), "Estado": "✅ Sin diferencias",
+                              "_g": orden})
+        gi["personas"] = len(filas) - n_antes
+        gi["pendientes"] = int(desc["Ítems"].sum()) if not desc.empty else 0
+        gi["total_descuento"] = float(sum(f["A descontar (S/)"] for f in filas[n_antes:]))
+        gi["total_incentivo"] = float(sum(f["Incentivo a pagar (S/)"] for f in filas[n_antes:]))
+        if gi["personas"] or g == CICLO_POR_DEFECTO:
+            grupos_info.append(gi)
     if not filas:
-        return vacio, info
-    tabla = pd.DataFrame(filas, columns=COLUMNAS_PAGO_CICLO).sort_values(
-        ["A descontar (S/)", "Incentivo a pagar (S/)"], ascending=False, kind="stable"
-    ).reset_index(drop=True)
-    info["pendientes"] = int(desc["Ítems"].sum()) if not desc.empty else 0
+        return vacio, {**grupos_info[0], "grupos": grupos_info}
+    con_filas = [gi for gi in grupos_info if gi["personas"]] or grupos_info
+    info = {**con_filas[0], "grupos": grupos_info}
+    tabla = pd.DataFrame(filas, columns=COLUMNAS_PAGO_CICLO + ["_g"]).sort_values(
+        ["_g", "A descontar (S/)", "Incentivo a pagar (S/)"], ascending=[True, False, False], kind="stable"
+    ).drop(columns="_g").reset_index(drop=True)
+    info["pendientes"] = sum(gi["pendientes"] for gi in grupos_info)
     info["total_descuento"] = float(tabla["A descontar (S/)"].sum())
     info["total_incentivo"] = float(tabla["Incentivo a pagar (S/)"].sum())
     return tabla, info
 
 
 def reporte_liquidacion(registros, config, encuestas, notas, ajustes, personal, hoy: date,
-                        periodo: str = "mes", filtro: str = "", conformidades=None) -> str:
+                        periodo: str = "mes", filtro: str = "", conformidades=None, grupo=None) -> str:
+    """La liquidacion por trabajador. En 'ciclo' y 'ciclo_actual' cada trabajador va con SU ciclo (hoja Personal): si hay
+    ciclos distintos, sale un bloque por cada uno. `grupo` = (corte, pago) pide solo ese ciclo."""
+    mapa = ciclos_por_persona(personal)
+    if periodo in ("ciclo", "ciclo_actual") and (mapa or (grupo and tuple(grupo) != CICLO_POR_DEFECTO)):
+        if registros is None or registros.empty:
+            return f"🧾 <b>Liquidación por trabajador</b>\n\nTodavía no hay registros."
+        cerrado = periodo == "ciclo"
+        nombres = set(registros["nombre"].dropna().astype(str)) - {""}
+        if personal is not None and not personal.empty:
+            nombres |= set(personal.loc[personal["nombre"] != "", "nombre"])
+        grupos = [tuple(grupo)] if grupo else grupos_de_ciclo(personal, nombres)
+        bloques = []
+        for g in grupos:
+            gi = _info_ciclo(hoy, g, cerrado)
+            texto = _liquidacion_rango(
+                registros, config, encuestas, notas, ajustes, personal, gi["desde"], gi["hasta"],
+                f"{'ciclo' if cerrado else 'ciclo en curso'} {gi['etiqueta']}", cerrado, filtro, conformidades,
+                grupo=g, mapa=mapa, subtitulo=f"{gi['nombre_ciclo']} · se paga el {_dm(gi['dia_pago'])}",
+            )
+            if texto and "Trabajadores:" in texto:
+                bloques.append(texto)
+        if bloques:
+            return "\n\n═══════════\n\n".join(bloques)
+        return (f"🧾 <b>Liquidación {'FINAL ' if cerrado else ''}por trabajador</b>\n\n"
+                + (f"No encontré a nadie que se parezca a «{esc(filtro)}»." if filtro.strip() else "No hay trabajadores con datos en ese período."))
     desde, hasta, etiqueta = rango_periodo(periodo, hoy)
-    final = periodo in PERIODOS_DEFINITIVOS  # el mes o ciclo ya cerrado: la liquidacion definitiva
+    return _liquidacion_rango(registros, config, encuestas, notas, ajustes, personal, desde, hasta, etiqueta,
+                              periodo in PERIODOS_DEFINITIVOS, filtro, conformidades)
+
+
+def _liquidacion_rango(registros, config, encuestas, notas, ajustes, personal, desde: date, hasta: date, etiqueta: str,
+                       final: bool, filtro: str, conformidades, grupo=None, mapa=None, subtitulo: str = "") -> str:
+    # final: el mes o ciclo ya cerrado: la liquidacion definitiva
     titulo = (
         f"🧾 <b>Liquidación {'FINAL ' if final else ''}por trabajador</b> — {etiqueta}\n({_dm(desde)} al {_dm(hasta)})"
+        + (f"\n🗓 {subtitulo}" if subtitulo else "")
     )
+    miembro = (lambda p: ciclo_de_persona(mapa, p) == tuple(grupo)) if grupo else (lambda p: True)
     if registros is None or registros.empty:
         return f"{titulo}\n\nTodavía no hay registros."
     todos = sorted(registros["local"].unique())
@@ -1175,6 +1267,8 @@ def reporte_liquidacion(registros, config, encuestas, notas, ajustes, personal, 
         registros, config, encuestas, notas, ajustes, personal, desde, hasta, locales, conformidades=conformidades
     )
     pol_suc = tabla.attrs.get("pol_suc")
+    if grupo and not tabla.empty:
+        tabla = tabla[tabla["Persona"].map(miembro)]
     if persona_filtro:
         tabla = tabla[tabla["Persona"].map(_clave).str.contains(_clave(persona_filtro), regex=False)]
         if tabla.empty:
@@ -1227,6 +1321,8 @@ def reporte_liquidacion(registros, config, encuestas, notas, ajustes, personal, 
     pendientes = ""
     if final:  # lo que todavia no se autorizo: cuenta tal cual en la liquidacion
         items = con_conformidad(_base_periodo(registros, ajustes, desde, hasta, locales)["items"], conformidades)
+        if grupo and not items.empty:
+            items = items[items["persona"].map(miembro)]
         if persona_filtro and not items.empty:
             items = items[items["persona"].map(_clave).str.contains(_clave(persona_filtro), regex=False)]
         if items.empty:

@@ -1372,13 +1372,67 @@ with tab_personal:
             sh.arrow_safe(
                 personal_df.rename(
                     columns={"nombre": "Nombre oficial", "local": "Local habitual",
-                             "alias": "Alias (separados por |)", "activo": "Activo"}
+                             "alias": "Alias (separados por |)", "activo": "Activo",
+                             "dia_corte": "Día de corte", "dia_pago": "Día de pago"}
                 )
             ),
             width="stretch",
             hide_index=True,
         )
         st.caption("Para editar o desactivar a alguien, cambia su fila directo en la hoja «Personal» del Google Sheet.")
+
+    @st.fragment
+    def _ciclo_de_pago():
+        with st.expander("📅 Ciclo de pago de cada trabajador (corte y día de cobro)"):
+            st.caption(
+                "Por defecto todos se liquidan del 29 al 28 y cobran el día 1. Si alguien cobra otro día (por ejemplo a fin de mes), "
+                "fija aquí su día de corte (el último día que cuenta; 31 = fin de mes) y el día en que cobra: la liquidación, la hoja "
+                "del cajero y los avisos del bot usan su ciclo solos."
+            )
+            if "ciclo_pers_msg" in st.session_state:
+                st.success(st.session_state.pop("ciclo_pers_msg"))
+            _con_nombre = personal_df[personal_df["nombre"] != ""].reset_index(drop=True)
+            if _con_nombre.empty:
+                st.info("Primero agrega a alguien al personal.")
+                return
+            _etiquetas = [f"{r['nombre']} · {r['local']}".rstrip(" ·") for _, r in _con_nombre.iterrows()]
+            _i = st.selectbox("Trabajador", range(len(_etiquetas)), format_func=lambda k: _etiquetas[k], key="ciclo_pers_eleg")
+            _fila = _con_nombre.iloc[_i]
+            _tiene = bool(str(_fila.get("dia_corte", "")).strip() or str(_fila.get("dia_pago", "")).strip())
+            _c0, _p0 = cuadre.normalizar_ciclo(_fila.get("dia_corte", ""), _fila.get("dia_pago", ""))
+            _cc, _cp = st.columns(2)
+            _corte = _cc.number_input("Día de corte", 1, 31, _c0, key=f"ciclo_pers_corte_{_i}",
+                                      help="El último día que cuenta en el ciclo. 31 = el último día del mes (ciclo = mes completo).")
+            _pago = _cp.number_input("Día de pago", 1, 31, _p0, key=f"ciclo_pers_pago_{_i}",
+                                     help="El día del mes en que cobra. 31 = fin de mes. Siempre es después del corte.")
+            _m = cuadre.momentos_del_ciclo(sh.hoy_local(), int(_corte), int(_pago))
+            _ec = cuadre.ciclo_en_curso(sh.hoy_local(), int(_corte))
+            st.info(
+                f"Último ciclo cerrado: **{_m['etiqueta']}** → se le paga el **{_m['dia_pago']:%d/%m/%Y}**.  \n"
+                f"Ciclo en curso: **{_ec[2]}**."
+            )
+            _b1, _b2 = st.columns(2)
+            if _b1.button("💾 Guardar este ciclo", key=f"ciclo_pers_guardar_{_i}", type="primary"):
+                try:
+                    sh.guardar_ciclo_persona(_fila["nombre"], _fila["local"], int(_corte), int(_pago))
+                except Exception as _e_c:
+                    st.error(f"No se pudo guardar: {_e_c}")
+                else:
+                    st.session_state["ciclo_pers_msg"] = (
+                        f"✅ {_fila['nombre']}: corte el {int(_corte)}, cobra el {int(_pago)}."
+                    )
+                    st.rerun()
+            if _tiene and _b2.button("↩️ Volver al ciclo de siempre (28 → 1)", key=f"ciclo_pers_quitar_{_i}"):
+                try:
+                    sh.guardar_ciclo_persona(_fila["nombre"], _fila["local"], "", "")
+                except Exception as _e_c:
+                    st.error(f"No se pudo guardar: {_e_c}")
+                else:
+                    st.session_state["ciclo_pers_msg"] = f"✅ {_fila['nombre']} vuelve al ciclo de siempre (corte 28, cobra el 1)."
+                    st.rerun()
+
+    if not personal_df.empty:
+        _ciclo_de_pago()
 
     _conflictos = sh.conflictos_alias(personal_df)
     if _conflictos:
@@ -2918,11 +2972,15 @@ with tab_cuadre:
             _nombres_h = informe_cajero.nombres_de(df)
             _eleg_h = _c1h.selectbox("Cajero", ["— elige —"] + _nombres_h, key="hoja_cajero_nombre")
             _op_h = {
-                "Mes actual": "mes", "Mes anterior": "anterior", "Ciclo cerrado (29 al 28)": "ciclo",
+                "Mes actual": "mes", "Mes anterior": "anterior", "Ciclo cerrado (el de este cajero)": "ciclo",
                 "Ciclo en curso": "ciclo_actual", "Rango de la barra lateral": "rango",
             }
             _per_h = _c2h.radio("Periodo", list(_op_h), horizontal=True, key="hoja_cajero_periodo")
-            _dh, _hh, _th = inf.periodo_informe(_op_h[_per_h], sh.hoy_local(), (desde, hasta))
+            try:
+                _corte_h = rp.ciclo_de_persona(sh.get_personal_df(), _eleg_h)[0] if _eleg_h != "— elige —" else None
+            except Exception:
+                _corte_h = None
+            _dh, _hh, _th = inf.periodo_informe(_op_h[_per_h], sh.hoy_local(), (desde, hasta), corte=_corte_h)
             st.caption(f"{_th} — del {_dh:%d/%m/%Y} al {_hh:%d/%m/%Y}")
             if _eleg_h == "— elige —":
                 return
@@ -3319,14 +3377,22 @@ with tab_liquidacion:
     # --- Vista simple: lo que se descuenta (ciclo 29 -> 28) y lo que se paga de incentivo (mes), por trabajador
     _hoy_liq = sh.hoy_local()
     _c_cerr, _c_curso = cuadre.ciclo_cerrado(_hoy_liq), cuadre.ciclo_en_curso(_hoy_liq)
+    try:
+        _hay_propios = bool(rp.ciclos_por_persona(sh.get_personal_df()))
+    except Exception:
+        _hay_propios = False
     _eleg_ciclo = st.radio(
         "Ciclo de descuentos",
         ["cerrado", "en_curso"],
         index=0 if (_hoy_liq.day >= 29 or _hoy_liq.day <= 5) else 1,
-        format_func=lambda k: f"🔒 Cerrado · {_c_cerr[2]}" if k == "cerrado" else f"⏳ En curso · {_c_curso[2]}",
+        format_func=lambda k: (
+            ("🔒 Cerrado" if k == "cerrado" else "⏳ En curso") + " · cada quien con su ciclo" if _hay_propios
+            else f"🔒 Cerrado · {_c_cerr[2]}" if k == "cerrado" else f"⏳ En curso · {_c_curso[2]}"
+        ),
         horizontal=True,
         key="liq_ciclo",
-        help="El descuento por diferencias va del 29 al 28 y se aplica en el pago del día 1. Los incentivos van aparte, por mes.",
+        help="El descuento por diferencias va, por defecto, del 29 al 28 y se aplica en el pago del día 1. Quien tenga ciclo propio "
+             "(pestaña Personal) se liquida con el suyo. Los incentivos van aparte, por mes.",
     )
     try:
         try:
@@ -3343,11 +3409,14 @@ with tab_liquidacion:
             f"No pude armar el resumen de pagos ahora ({type(_e_pagos).__name__}). Toca «Actualizar datos» e intenta otra vez."
         )
     if _info is not None:
-        if _info["cerrado"]:
-            st.info(f"🔒 Ciclo {_info['etiqueta']} cerrado. Los descuentos se aplican en el pago del {_info['dia_pago']:%d/%m/%Y}.")
-        else:
-            _falta = "hoy es el corte" if _info["dias_para_corte"] == 0 else f"faltan {_info['dias_para_corte']} día(s) para el corte"
-            st.info(f"⏳ Ciclo {_info['etiqueta']} en curso: {_falta}. Los montos son provisionales.")
+        _grupos_i = [g for g in _info.get("grupos", []) if g["personas"]] or [_info]
+        for _g in _grupos_i:
+            _pref = f"**{_g['nombre_ciclo']}** · " if len(_grupos_i) > 1 else ""
+            if _g["cerrado"]:
+                st.info(f"🔒 {_pref}Ciclo {_g['etiqueta']} cerrado. Los descuentos se aplican en el pago del {_g['dia_pago']:%d/%m/%Y}.")
+            else:
+                _falta = "hoy es el corte" if _g["dias_para_corte"] == 0 else f"faltan {_g['dias_para_corte']} día(s) para el corte"
+                st.info(f"⏳ {_pref}Ciclo {_g['etiqueta']} en curso: {_falta}. Los montos son provisionales.")
         if _info["pendientes"]:
             st.warning(
                 f"⚠️ Hay {_info['pendientes']} diferencia(s) sin autorizar en este ciclo: cuentan tal cual en el descuento. "

@@ -1916,19 +1916,72 @@ def ciclo_cerrado(hoy, corte: int = DIA_CORTE_CICLO):
 
 def ciclo_en_curso(hoy, corte: int = DIA_CORTE_CICLO):
     """(desde, hasta, etiqueta) del ciclo que sigue al ultimo cerrado; `hasta` es el proximo dia de corte (o hoy si
-    todavia no llega, se ve hasta hoy)."""
+    todavia no llega, se ve hasta hoy). Sirve para cualquier dia de corte (1 a 31; 31 = ultimo dia del mes)."""
     _, fin_cerrado, _ = ciclo_cerrado(hoy, corte)
     inicio = fin_cerrado + _un_dia()
-    sig = inicio.replace(day=1)
-    if inicio.day != 1:  # inicio es el 29: el corte es el 28 del mes siguiente
-        sig = (inicio.replace(day=1) + 32 * _un_dia()).replace(day=1)
-    corte_dia = min(corte, _ultimo_dia_mes(sig))
-    fin = sig.replace(day=corte_dia)
-    if fin < inicio:  # inicio dia 1 (febrero de 28 dias cerrado el 28): el corte es el 28 del mismo mes
-        fin = inicio.replace(day=min(corte, _ultimo_dia_mes(inicio)))
+    sig = (fin_cerrado.replace(day=1) + 32 * _un_dia()).replace(day=1)   # el mes que sigue al del ultimo corte
+    fin = sig.replace(day=min(corte, _ultimo_dia_mes(sig)))
     return inicio, fin, etiqueta_ciclo(inicio, fin)
 
 
 def dias_para_corte(hoy, corte: int = DIA_CORTE_CICLO) -> int:
     """Dias que faltan para que cierre el ciclo en curso (0 = hoy es el corte)."""
     return (ciclo_en_curso(hoy, corte)[1] - hoy).days
+
+
+# ---------------------------------------------------------------------
+# Ciclo PROPIO de cada trabajador: no todos cobran el dia 1. Cada uno puede tener su dia de corte (ultimo dia que cuenta en
+# el ciclo; 31 = fin de mes) y su dia de pago (dia del mes en que cobra). Sin configurar, todos usan 28 y 1.
+# ---------------------------------------------------------------------
+CICLO_POR_DEFECTO = (DIA_CORTE_CICLO, 1)   # (dia de corte, dia de pago)
+
+
+def dia_valido(valor):
+    """Un dia del mes (1 a 31) a partir de lo que haya escrito en la hoja; None si esta vacio o no es un dia."""
+    texto = str(valor if valor is not None else "").strip().lower()
+    if texto in ("fin", "fin de mes", "ultimo", "último", "final"):
+        return 31
+    try:
+        dia = int(float(texto.replace(",", ".")))
+    except ValueError:
+        return None
+    return dia if 1 <= dia <= 31 else None
+
+
+def normalizar_ciclo(corte=None, pago=None) -> tuple[int, int]:
+    """(dia de corte, dia de pago) completando lo que falte: sin nada, 28 y 1; solo el pago, el corte 3 dias antes
+    (pago 1 -> corte 28; pago 31 -> corte 28; pago 15 -> corte 12); solo el corte, el pago 3 dias despues (corte 28 o mas -> dia 1)."""
+    c, p = dia_valido(corte), dia_valido(pago)
+    if c is None and p is None:
+        return CICLO_POR_DEFECTO
+    if c is None:
+        c = 28 if p == 1 else (p - 3 if p > 3 else p + 28)
+    if p is None:
+        p = 1 if c >= 28 else c + 3
+    return c, p
+
+
+def fecha_pago(fin, dia_pago: int):
+    """El dia en que se paga un ciclo que cierra en `fin`: la primera fecha con ese dia del mes DESPUES del corte
+    (dia 31 en un mes de 30 dias = el ultimo dia)."""
+    este = fin.replace(day=min(dia_pago, _ultimo_dia_mes(fin)))
+    if este > fin:
+        return este
+    sig = (fin.replace(day=1) + 32 * _un_dia()).replace(day=1)
+    return sig.replace(day=min(dia_pago, _ultimo_dia_mes(sig)))
+
+
+def momentos_del_ciclo(hoy, corte: int, pago: int) -> dict:
+    """Las fechas del ultimo ciclo YA cerrado de ese corte/pago: desde, fin (corte), dia_pago y vispera (el dia anterior al
+    pago): cuando se manda la liquidacion."""
+    desde, fin, etiqueta = ciclo_cerrado(hoy, corte)
+    dia_pago = fecha_pago(fin, pago)
+    vispera = dia_pago - _un_dia()
+    return {"desde": desde, "fin": fin, "etiqueta": etiqueta, "dia_pago": dia_pago, "vispera": vispera}
+
+
+def etiqueta_grupo_ciclo(corte: int, pago: int) -> str:
+    """Una frase corta: 'corte el 15, paga el 20' (31 = fin de mes)."""
+    def _d(x):
+        return "fin de mes" if x == 31 else f"el {x}"
+    return f"corte {_d(corte)}, paga {_d(pago)}"

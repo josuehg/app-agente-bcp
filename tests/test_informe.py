@@ -325,11 +325,11 @@ def test_el_pdf_sale_solo_el_29_a_las_10_y_una_vez_al_mes(monkeypatch):
     assert len(enviados) == 4 and guardado[-1] == ("ultimo_pdf_dif", "2026-11")  # y el mes siguiente, otra vez
 
 
-def test_el_pdf_en_febrero_sale_el_ultimo_dia_y_si_el_bot_estaba_apagado_sale_al_volver(monkeypatch):
+def test_el_pdf_en_febrero_sale_el_1_de_marzo_y_si_el_bot_estaba_apagado_sale_al_volver(monkeypatch):
     prog, enviados, _ = _programador(monkeypatch)
-    prog._pdf_diferencias(dt.datetime(2027, 2, 27, 12, 0))
+    prog._pdf_diferencias(dt.datetime(2027, 2, 28, 12, 0))
     assert enviados == []
-    prog._pdf_diferencias(dt.datetime(2027, 2, 28, 10, 0))        # febrero no tiene 29: sale el 28
+    prog._pdf_diferencias(dt.datetime(2027, 3, 1, 10, 0))         # febrero no tiene 29: sale el dia siguiente al corte
     assert len(enviados) == 2
     prog, enviados, _ = _programador(monkeypatch)
     prog._pdf_diferencias(dt.datetime(2026, 10, 31, 15, 0))       # el bot estaba apagado el 29: sale cuando vuelve
@@ -341,20 +341,20 @@ def test_el_dia_y_la_hora_del_pdf_se_pueden_cambiar_o_apagar(monkeypatch):
     monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "off")
     prog._pdf_diferencias(dt.datetime(2026, 10, 29, 12, 0))
     assert enviados == []
-    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "30")
+    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "auto")            # lo normal: el dia siguiente al corte
     monkeypatch.setenv("PDF_DIFERENCIAS_HORA", "08:30")
-    prog._pdf_diferencias(dt.datetime(2026, 10, 30, 8, 29))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 8, 29))
     assert enviados == []
-    prog._pdf_diferencias(dt.datetime(2026, 10, 30, 8, 30))
+    prog._pdf_diferencias(dt.datetime(2026, 10, 29, 8, 30))
     assert len(enviados) == 2
     prog, enviados, _ = _programador(monkeypatch)
-    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "25")               # antes del 29 el ciclo todavia no cerro: se lleva al 29
+    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "25")               # un numero ya no mueve el dia: manda el corte de cada ciclo
     prog._pdf_diferencias(dt.datetime(2026, 10, 25, 12, 0))
     assert enviados == []
     prog._pdf_diferencias(dt.datetime(2026, 10, 29, 12, 0))
     assert len(enviados) == 2
-    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "abc")             # valor raro: vuelve al 29
     import bot_telegram as bot
+    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "abc")
     assert bot.dia_pdf_diferencias() == 29
 
 

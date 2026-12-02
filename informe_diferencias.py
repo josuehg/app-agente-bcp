@@ -22,6 +22,7 @@ import pandas as pd
 
 from cuadre import (
     UMBRAL_VERDE,
+    DIA_CORTE_CICLO,
     ciclo_cerrado,
     ciclo_en_curso,
     calcular_cortes,
@@ -43,20 +44,21 @@ ESTADO_PENDIENTE, ESTADO_PARCIAL, ESTADO_AUTORIZADA = "Pendiente", "Parcial", "A
 # ---------------------------------------------------------------------
 # Periodos
 # ---------------------------------------------------------------------
-def periodo_informe(clave: str, hoy: dt.date, rango: tuple | None = None) -> tuple[dt.date, dt.date, str]:
+def periodo_informe(clave: str, hoy: dt.date, rango: tuple | None = None, corte: int | None = None) -> tuple[dt.date, dt.date, str]:
     """(desde, hasta, titulo). clave: 'mes' (en curso), 'anterior' (mes pasado completo), 'ciclo' (ultimo ciclo 29->28 cerrado),
     'ciclo_actual' (el ciclo en curso), 'semana' (ultimos 7 dias)
-    o 'rango' (el que se pase)."""
+    o 'rango' (el que se pase). `corte` = el dia de corte propio de alguien (por defecto el 28)."""
+    corte = DIA_CORTE_CICLO if corte is None else corte
     if clave == "semana":
         return hoy - dt.timedelta(days=6), hoy, "Últimos 7 días"
     if clave == "anterior":
         fin = hoy.replace(day=1) - dt.timedelta(days=1)
         return fin.replace(day=1), fin, f"Mes anterior · {_MESES[fin.month - 1]} {fin.year}"
     if clave == "ciclo":
-        d, h, et = ciclo_cerrado(hoy)
+        d, h, et = ciclo_cerrado(hoy, corte)
         return d, h, f"Ciclo de descuentos cerrado · {et}"
     if clave == "ciclo_actual":
-        d, h, et = ciclo_en_curso(hoy)
+        d, h, et = ciclo_en_curso(hoy, corte)
         return d, min(h, hoy), f"Ciclo en curso · {et} (hasta hoy)"
     if clave == "rango" and rango:
         a, b = rango

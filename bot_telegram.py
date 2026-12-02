@@ -179,10 +179,12 @@ def generar_respuesta(comando: str, argumento: str) -> str:
         )
         return rp.reporte_ranking(registros, config, encuestas, ajustes, hoy, periodo, " ".join(filtro))
     if comando == "liquidacion":
-        periodo, filtro = "mes", []
+        periodo, filtro, grupo = "mes", [], None
         for p in argumento.split():
             if p.lower() in rp.PERIODOS_RANKING:
                 periodo = p.lower()
+            elif _grupo_de_texto(p):
+                grupo = _grupo_de_texto(p)   # "@15-20": solo los que tienen ese ciclo (lo usa el aviso automatico)
             else:
                 filtro.append(p)
         registros, config, encuestas, notas, ajustes, personal, conformidades = _fresco(
@@ -190,7 +192,7 @@ def generar_respuesta(comando: str, argumento: str) -> str:
             sh.get_personal_df, sh.get_conformidades_df,
         )
         return rp.reporte_liquidacion(
-            registros, config, encuestas, notas, ajustes, personal, hoy, periodo, " ".join(filtro), conformidades
+            registros, config, encuestas, notas, ajustes, personal, hoy, periodo, " ".join(filtro), conformidades, grupo
         )
     if comando == "sucursales":
         periodo, filtro = "mes", []
@@ -245,6 +247,24 @@ def generar_respuesta(comando: str, argumento: str) -> str:
     return "No conozco ese comando. Escribe /ayuda para ver los que hay."
 
 
+def _grupo_de_texto(texto: str):
+    """'@15-20' -> (15, 20): un ciclo (corte, pago). None si no tiene esa forma."""
+    m = re.fullmatch(r"@(\d{1,2})-(\d{1,2})", texto.strip())
+    if not m:
+        return None
+    corte, pago = int(m.group(1)), int(m.group(2))
+    return (corte, pago) if 1 <= corte <= 31 and 1 <= pago <= 31 else None
+
+
+def _personal_df():
+    """La hoja Personal (o None si no se puede leer): trae el ciclo propio de cada trabajador."""
+    try:
+        p = _fresco(sh.get_personal_df)
+    except Exception:
+        return None
+    return p if hasattr(p, "columns") else None
+
+
 def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
     """/hoja <cajero> [mes|anterior|ciclo|ciclo_actual|semana]: el PDF dia por dia de un cajero, para imprimir y firmar.
     Por defecto, el mes en curso."""
@@ -266,7 +286,8 @@ def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
     if len(candidatos) > 1:
         return "Encontré varios, escribe el nombre completo:\n" + "\n".join(f"• {rp.esc(x)}" for x in candidatos[:15])
     persona = candidatos[0]
-    desde, hasta, titulo = inf.periodo_informe(clave, hoy)
+    corte, _ = rp.ciclo_de_persona(_personal_df(), persona)   # el ciclo de ESTA persona (28 si no tiene uno propio)
+    desde, hasta, titulo = inf.periodo_informe(clave, hoy, corte=corte)
     tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
     entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta)
     pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas)
@@ -304,11 +325,14 @@ def _diferencias_por_dia(argumento: str, hoy) -> str:
 
 
 def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
-    """/pdfdif [mes|anterior|ciclo|ciclo_actual|semana] [todas] [local]: el PDF de las diferencias rojas (el mismo del
-    Dashboard). Por defecto, el ciclo de descuentos en curso (29 -> 28)."""
-    clave, todas, filtro = "ciclo_actual", False, []
+    """/pdfdif [mes|anterior|ciclo|ciclo_actual|semana] [todas] [local] [@corte-pago]: el PDF de las diferencias rojas (el mismo
+    del Dashboard). Por defecto, el ciclo de descuentos en curso (29 -> 28) de quienes tienen el ciclo de siempre; con
+    @15-20 (corte 15, paga el 20), el de quienes tienen ese ciclo propio."""
+    clave, todas, filtro, grupo = "ciclo_actual", False, [], None
     for p in argumento.split():
-        if p.lower() in ("mes", "anterior", "semana", "ciclo", "ciclo_actual"):
+        if _grupo_de_texto(p):
+            grupo = _grupo_de_texto(p)
+        elif p.lower() in ("mes", "anterior", "semana", "ciclo", "ciclo_actual"):
             clave = p.lower()
         elif p.lower() in ("todas", "todo", "todos"):
             todas = True  # incluye tambien las ya autorizadas
@@ -321,8 +345,14 @@ def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
     elegidos = rp.buscar_locales(texto_local, registros["local"].unique())
     if not elegidos:
         return f"No encontré ningún local que se parezca a «{rp.esc(texto_local)}»."
-    desde, hasta, titulo = inf.periodo_informe(clave, hoy)
+    mapa = rp.ciclos_por_persona(_personal_df())
+    en_ciclo = clave in ("ciclo", "ciclo_actual")
+    g = tuple(grupo) if grupo else cuadre.CICLO_POR_DEFECTO
+    desde, hasta, titulo = inf.periodo_informe(clave, hoy, corte=g[0] if en_ciclo else None)
     rojas = inf.diferencias_rojas(registros[registros["local"].isin(elegidos)], ajustes, conformidades, desde, hasta)
+    if en_ciclo and (mapa or g != cuadre.CICLO_POR_DEFECTO) and not rojas.empty:
+        rojas = rojas[rojas["cargo_a"].map(lambda p: rp.ciclo_de_persona(mapa, p) == g)]   # solo los de ese ciclo
+        titulo += f" · {cuadre.etiqueta_grupo_ciclo(*g)}"
     pdf = inf.generar_pdf(rojas, elegidos, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), todas)
     nombre = f"diferencias_{desde:%Y%m%d}_{hasta:%Y%m%d}" + (f"_{rp._clave(elegidos[0])}" if texto_local and len(elegidos) == 1 else "") + ".pdf"
     return Documento(pdf, nombre, inf.texto_resumen(rojas, titulo, todas))
@@ -536,6 +566,11 @@ def enviar_a_todos(token: str, texto: str) -> None:
         enviar(token, chat, texto)
 
 
+def _clave_estado(base: str, grupo) -> str:
+    """La clave del estado del bot para un ciclo: el de siempre conserva la de antes; los propios llevan su corte y pago."""
+    return base if tuple(grupo) == cuadre.CICLO_POR_DEFECTO else f"{base}_c{grupo[0]}p{grupo[1]}"
+
+
 def hora_resumen() -> int | None:
     """Minutos desde medianoche a los que se manda SOLO el resumen del dia (RESUMEN_DIARIO_HORA, 'HH:MM', por ejemplo
     '22:00'). Por defecto NO se manda solo: sale cuando alguien escribe /resumen."""
@@ -550,18 +585,10 @@ def hora_resumen() -> int | None:
 
 
 def dia_liquidacion() -> int | None:
-    """Dia del mes en que se manda la liquidacion de DESCUENTOS del ciclo 29 -> 28 que acaba de cerrar. Por defecto, el
-    ULTIMO dia de cada mes (se guarda como 31 y en los meses mas cortos sale el 30, 29 o 28). LIQUIDACION_DIA puede ser un
-    numero (nunca antes del 29: el ciclo cierra el 28) o 'off' para apagarla."""
-    valor = (sh._secreto("liquidacion_dia", "LIQUIDACION_DIA") or "ultimo").strip().lower()
-    if valor in ("off", "no", "0", "apagado"):
-        return None
-    if valor in ("ultimo", "último", "fin", "final"):
-        return 31
-    try:
-        return min(max(int(valor), 1), 31)
-    except ValueError:
-        return 31
+    """None si LIQUIDACION_DIA es 'off' (la liquidacion automatica apagada). Prendida (por defecto), sale la VISPERA del pago de
+    cada ciclo (con el ciclo de siempre, el ultimo dia del mes, a las 21:30): cada trabajador con SU dia de pago."""
+    valor = (sh._secreto("liquidacion_dia", "LIQUIDACION_DIA") or "auto").strip().lower()
+    return None if valor in ("off", "no", "0", "apagado") else 31
 
 
 def dia_liquidacion_final() -> int | None:
@@ -611,15 +638,10 @@ def silencio_incidencias():
 
 
 def dia_pdf_diferencias() -> int | None:
-    """Dia del mes en que se manda solo el PDF de diferencias del ciclo 29 -> 28 recien cerrado (PDF_DIFERENCIAS_DIA;
-    29 por defecto, nunca antes; 'off' lo apaga). En febrero (sin dia 29) sale el ultimo dia del mes."""
-    valor = (sh._secreto("pdf_diferencias_dia", "PDF_DIFERENCIAS_DIA") or "29").strip().lower()
-    if valor in ("off", "no", "0", "apagado"):
-        return None
-    try:
-        return min(max(int(valor), 1), 31)
-    except ValueError:
-        return 29
+    """None si PDF_DIFERENCIAS_DIA es 'off' (el PDF automatico apagado). Prendido (por defecto), sale solo el DIA SIGUIENTE al
+    corte de cada ciclo (con el ciclo de siempre, el 29), a la hora de PDF_DIFERENCIAS_HORA."""
+    valor = (sh._secreto("pdf_diferencias_dia", "PDF_DIFERENCIAS_DIA") or "auto").strip().lower()
+    return None if valor in ("off", "no", "0", "apagado") else 29
 
 
 def hora_pdf_diferencias() -> int:
@@ -697,54 +719,70 @@ class Programador:
             log(f"resumen del día: {type(e).__name__}: {e}")
             self.proximo_intento_resumen = time.time() + 600
 
+    def _grupos_ciclo(self) -> list:
+        """Los ciclos (corte, pago) distintos que hay en la hoja Personal; el de siempre (28, 1) va primero."""
+        return rp.grupos_de_ciclo(_personal_df())
+
     def _liquidacion(self, ahora) -> None:
-        """La liquidacion de DESCUENTOS de todos los trabajadores (ciclo 29 -> 28 recien cerrado), una vez al mes
-        (el ultimo dia a las 21:30), para aplicarla en el pago del dia 1. Si el bot estaba apagado ese dia, sale en
-        cuanto vuelve, siempre dentro del mismo mes."""
-        dia = dia_liquidacion()
-        if dia is None:
+        """La liquidacion de DESCUENTOS (ciclo recien cerrado), una vez por ciclo, la VISPERA del pago a las 21:30 (con el
+        ciclo de siempre, el ultimo dia del mes), para aplicarla en ese pago. Cada ciclo distinto (hoja Personal) sale por
+        separado, con su propia fecha. Si el bot estaba apagado, sale en cuanto vuelve, hasta el dia del pago."""
+        if dia_liquidacion() is None:
             return
-        objetivo = min(max(dia, 29), calendar.monthrange(ahora.year, ahora.month)[1])  # el ciclo cierra el 28
-        if ahora.day < objetivo or (ahora.day == objetivo and ahora.hour * 60 + ahora.minute < hora_liquidacion()):
-            return
-        mes = ahora.strftime("%Y-%m")
-        if mes in self.estado.get("ultima_liquidacion", []) or time.time() < self.proximo_intento_liquidacion:
-            return
-        try:
-            enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo"))
-            sh.guardar_estado_bot("ultima_liquidacion", mes, unico=True)
-            self.estado["ultima_liquidacion"] = [mes]
-            log("liquidación del mes enviada")
-        except Exception as e:
-            log(f"liquidación del mes: {type(e).__name__}: {e}")
-            self.proximo_intento_liquidacion = time.time() + 600
+        grupos = self._grupos_ciclo()
+        hoy = ahora.date()
+        for g in grupos:
+            m = cuadre.momentos_del_ciclo(hoy, *g)
+            if hoy < m["vispera"] or hoy > m["dia_pago"]:
+                continue
+            if hoy == m["vispera"] and ahora.hour * 60 + ahora.minute < hora_liquidacion():
+                continue
+            clave, mes = _clave_estado("ultima_liquidacion", g), m["fin"].strftime("%Y-%m")
+            if mes in self.estado.get(clave, []) or time.time() < self.proximo_intento_liquidacion:
+                continue
+            try:
+                solo_el_de_siempre = len(grupos) == 1 and g == cuadre.CICLO_POR_DEFECTO
+                enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo" if solo_el_de_siempre else f"ciclo @{g[0]}-{g[1]}"))
+                sh.guardar_estado_bot(clave, mes, unico=True)
+                self.estado[clave] = [mes]
+                log(f"liquidación del ciclo enviada ({cuadre.etiqueta_grupo_ciclo(*g)})")
+            except Exception as e:
+                log(f"liquidación del ciclo: {type(e).__name__}: {e}")
+                self.proximo_intento_liquidacion = time.time() + 600
 
     def _liquidacion_final(self, ahora) -> None:
         """Segunda liquidacion del ciclo 29 -> 28 ya cerrado (solo si LIQUIDACION_FINAL_DIA esta prendida), con lo
         autorizado hasta ese dia y la lista de lo que sigue sin autorizar. Si el bot estaba apagado, sale al volver,
         hasta 7 dias despues; luego ya no (seria una sorpresa tardia)."""
         dia = dia_liquidacion_final()
-        if dia is None or ahora.day < dia or ahora.day > dia + 7:
+        if dia is None:
             return
-        if ahora.day == dia and ahora.hour * 60 + ahora.minute < hora_liquidacion_final():
-            return
-        c_desde, c_hasta, _ = cuadre.ciclo_cerrado(ahora.date())
-        mes = c_hasta.strftime("%Y-%m")
-        if mes in self.estado.get("ultima_liquidacion_final", []) or time.time() < self.proximo_intento_final:
-            return
-        try:
-            registros = _fresco(sh.get_registros_df)
-            hay_datos = not registros.empty and bool(
-                ((registros["fecha"] >= c_desde) & (registros["fecha"] <= c_hasta)).any()
-            )
-            if hay_datos:
-                enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo"))
-                log("liquidación final del mes enviada")
-            sh.guardar_estado_bot("ultima_liquidacion_final", mes, unico=True)
-            self.estado["ultima_liquidacion_final"] = [mes]
-        except Exception as e:
-            log(f"liquidación final: {type(e).__name__}: {e}")
-            self.proximo_intento_final = time.time() + 600
+        grupos = self._grupos_ciclo()
+        for g in grupos:
+            m = cuadre.momentos_del_ciclo(ahora.date(), *g)
+            c_desde, c_hasta = m["desde"], m["fin"]
+            objetivo = m["dia_pago"] + dt.timedelta(days=dia - 1)   # con el pago el dia 1, es el dia `dia` del mes
+            if ahora.date() < objetivo or ahora.date() > objetivo + dt.timedelta(days=7):
+                continue
+            if ahora.date() == objetivo and ahora.hour * 60 + ahora.minute < hora_liquidacion_final():
+                continue
+            clave, mes = _clave_estado("ultima_liquidacion_final", g), c_hasta.strftime("%Y-%m")
+            if mes in self.estado.get(clave, []) or time.time() < self.proximo_intento_final:
+                continue
+            try:
+                registros = _fresco(sh.get_registros_df)
+                hay_datos = not registros.empty and bool(
+                    ((registros["fecha"] >= c_desde) & (registros["fecha"] <= c_hasta)).any()
+                )
+                if hay_datos:
+                    solo_el_de_siempre = len(grupos) == 1 and g == cuadre.CICLO_POR_DEFECTO
+                    enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo" if solo_el_de_siempre else f"ciclo @{g[0]}-{g[1]}"))
+                    log("liquidación final del ciclo enviada")
+                sh.guardar_estado_bot(clave, mes, unico=True)
+                self.estado[clave] = [mes]
+            except Exception as e:
+                log(f"liquidación final: {type(e).__name__}: {e}")
+                self.proximo_intento_final = time.time() + 600
 
     def _turnos(self, ahora) -> None:
         if time.time() < self.proxima_revision_turnos:
@@ -764,30 +802,35 @@ class Programador:
             log(f"revisión de turnos: {type(e).__name__}: {e}")
 
     def _pdf_diferencias(self, ahora) -> None:
-        """El PDF de diferencias del ciclo 29 -> 28 recien cerrado, una vez al mes (el dia 29 a las 10:00), para revisar
-        y autorizar antes de la liquidacion del ultimo dia. Si el bot estaba apagado, sale en cuanto vuelve, dentro del mismo mes."""
-        dia = dia_pdf_diferencias()
-        if dia is None:
+        """El PDF de diferencias del ciclo recien cerrado, una vez por ciclo (el dia siguiente al corte, a las 10:00; con el
+        ciclo de siempre, el 29), para revisar y autorizar antes de la liquidacion. Cada ciclo propio (hoja Personal) sale con
+        su fecha y solo con su gente. Si el bot estaba apagado, sale en cuanto vuelve, hasta 7 dias despues."""
+        if dia_pdf_diferencias() is None:
             return
-        objetivo = min(max(dia, 29), calendar.monthrange(ahora.year, ahora.month)[1])  # el ciclo cierra el 28
-        if ahora.day < objetivo or (ahora.day == objetivo and ahora.hour * 60 + ahora.minute < hora_pdf_diferencias()):
-            return
-        mes = ahora.strftime("%Y-%m")
-        if mes in self.estado.get("ultimo_pdf_dif", []) or time.time() < self.proximo_intento_pdf:
-            return
-        try:
-            resultado = _pdf_diferencias("ciclo", ahora.date())
-            if isinstance(resultado, Documento):
-                if enviar_documento_a_todos(self.token, resultado) == 0:
-                    raise RuntimeError("Telegram no aceptó el archivo")
-            else:  # por ejemplo, todavia no hay registros: se manda el aviso en texto
-                enviar_a_todos(self.token, resultado)
-            sh.guardar_estado_bot("ultimo_pdf_dif", mes, unico=True)
-            self.estado["ultimo_pdf_dif"] = [mes]
-            log("PDF de diferencias del ciclo enviado")
-        except Exception as e:
-            log(f"PDF de diferencias: {type(e).__name__}: {e}")
-            self.proximo_intento_pdf = time.time() + 600
+        hoy = ahora.date()
+        for g in self._grupos_ciclo():
+            fin = cuadre.ciclo_cerrado(hoy, g[0])[1]
+            toca = fin + dt.timedelta(days=1)   # el dia siguiente al corte
+            if hoy < toca or hoy > toca + dt.timedelta(days=7):
+                continue
+            if hoy == toca and ahora.hour * 60 + ahora.minute < hora_pdf_diferencias():
+                continue
+            clave, mes = _clave_estado("ultimo_pdf_dif", g), fin.strftime("%Y-%m")
+            if mes in self.estado.get(clave, []) or time.time() < self.proximo_intento_pdf:
+                continue
+            try:
+                resultado = _pdf_diferencias("ciclo" if g == cuadre.CICLO_POR_DEFECTO else f"ciclo @{g[0]}-{g[1]}", hoy)
+                if isinstance(resultado, Documento):
+                    if enviar_documento_a_todos(self.token, resultado) == 0:
+                        raise RuntimeError("Telegram no aceptó el archivo")
+                else:  # por ejemplo, todavia no hay registros: se manda el aviso en texto
+                    enviar_a_todos(self.token, resultado)
+                sh.guardar_estado_bot(clave, mes, unico=True)
+                self.estado[clave] = [mes]
+                log(f"PDF de diferencias del ciclo enviado ({cuadre.etiqueta_grupo_ciclo(*g)})")
+            except Exception as e:
+                log(f"PDF de diferencias: {type(e).__name__}: {e}")
+                self.proximo_intento_pdf = time.time() + 600
 
     def _notas_correo(self, ahora) -> None:
         """Avisa cuando el script del correo (apps_script/) cargo notas NPS nuevas o cambiadas en la hoja Notas, o
