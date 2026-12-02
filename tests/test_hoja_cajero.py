@@ -1,0 +1,100 @@
+"""La hoja de control de un cajero para firmar (informe_cajero.py) y el comando /hoja del bot."""
+import datetime as dt
+import os
+import sys
+
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import informe_cajero as ic  # noqa: E402
+from tests import test_informe as ti  # noqa: E402
+
+D1, D2 = dt.date(2026, 10, 1), dt.date(2026, 10, 31)
+
+
+def _hoja(persona, ajustes=None):
+    return ic.hoja_cajero(ti._registros(), ti._ajustes() if ajustes is None else ajustes, persona, D1, D2)
+
+
+def test_la_hoja_junta_el_corte_y_la_entrega_de_quien_abrio_y_cerro():
+    t = _hoja("Pedro")
+    assert list(t.columns) == ic.COLUMNAS_HOJA and len(t) == 1
+    r = t.iloc[0]
+    assert (r["fecha"], r["local"], r["turno"], r["rol"]) == (dt.date(2026, 10, 17), "Colon", "Tarde", "Abrió y cerró")
+    assert (r["apertura"], r["cierre"], r["diferencia"], r["entrega"], r["operaciones"]) == (3500.0, 3480.0, -20.0, -80.0, 30.0)
+    assert r["estado"] == ic.PENDIENTE and r["dif_estado"] == ic.PENDIENTE and r["ent_estado"] == ic.PENDIENTE
+
+
+def test_lo_autorizado_se_marca_y_lo_que_cuadra_dice_cuadra():
+    t = _hoja("Pedro", ti._ajustes(ti.AJ_CORTE))                 # el corte autorizado, la entrega no
+    assert t.iloc[0]["dif_estado"] == ic.AUTORIZADA and t.iloc[0]["estado"] == ic.PENDIENTE
+    t = _hoja("Pedro", ti._ajustes(ti.AJ_CORTE, ti.AJ_ENTREGA))
+    assert t.iloc[0]["estado"] == ic.AUTORIZADA
+    assert _hoja("Luis").iloc[0]["estado"] == ic.CUADRA and _hoja("Luis").iloc[0]["diferencia"] == 0.0
+
+
+def test_a_cada_uno_lo_suyo_el_corte_a_quien_abrio_y_la_entrega_a_quien_cerro():
+    ana = _hoja("Ana")                                           # abrio el 18; la entrega del dia 17 no es suya
+    assert len(ana) == 1 and ana.iloc[0]["diferencia"] == 3.0 and pd.isna(ana.iloc[0]["entrega"])
+    assert _hoja("Nadie").empty and ic.hoja_cajero(pd.DataFrame(), None, "Ana", D1, D2).empty
+    assert ic.hoja_cajero(ti._registros(), None, "Ana", dt.date(2025, 1, 1), dt.date(2025, 1, 31)).empty   # sin turnos en el periodo
+
+
+def test_cuando_cierra_otro_se_dice_y_la_diferencia_no_es_suya():
+    reg = ti._registros()
+    reg.loc[reg["id"] == "c3", "nombre"] = "Rosa"                # Luis abrio en Zol A y Rosa cerro
+    luis = ic.hoja_cajero(reg, None, "Luis", D1, D2)
+    rosa = ic.hoja_cajero(reg, None, "rosa", D1, D2)             # sin importar mayusculas
+    assert luis.iloc[0]["rol"] == "Abrió; cerró Rosa" and rosa.iloc[0]["rol"] == "Cerró (abrió Luis)"
+    assert pd.isna(rosa.iloc[0]["diferencia"]) and pd.isna(rosa.iloc[0]["operaciones"])
+
+
+def test_totales_y_texto_de_la_hoja():
+    t = ic.totales_hoja(_hoja("Pedro", ti._ajustes(ti.AJ_CORTE)))
+    assert t == {"dias": 1, "turnos": 1, "operaciones": 30, "pendientes": 1, "faltantes": 80.0, "sobrantes": 0.0,
+                 "autorizadas": 1, "monto_autorizado": -20.0}
+    txt = ic.texto_hoja("Pedro", "Mes actual", _hoja("Pedro", ti._ajustes(ti.AJ_CORTE)))
+    assert "Hoja de control de caja</b> — Pedro" in txt and "🔴 Diferencias pendientes: 1" in txt and "Faltantes: S/ 80.00" in txt
+    assert "No tiene turnos" in ic.texto_hoja("Nadie", "x", _hoja("Nadie"))
+    assert "Sin diferencias pendientes" in ic.texto_hoja("Luis", "x", _hoja("Luis"))
+
+
+def test_buscar_cajero_sin_acentos_ni_mayusculas_y_nombres_unicos():
+    nombres = ic.nombres_de(pd.DataFrame({"nombre": ["Ana León", "ana leon", "Ana Pérez", "", None, "Luis"]}))
+    assert nombres == ["Ana León", "Ana Pérez", "Luis"]
+    assert ic.buscar_cajero("leon", nombres) == ["Ana León"] and ic.buscar_cajero("ANA", nombres) == ["Ana León", "Ana Pérez"]
+    assert ic.buscar_cajero("ana pérez", nombres) == ["Ana Pérez"] and ic.buscar_cajero("", nombres) == [] and ic.buscar_cajero("zzz", nombres) == []
+
+
+def test_el_pdf_sale_con_firmas_aunque_no_haya_turnos_y_no_lleva_motivos():
+    pdf = ic.generar_hoja_pdf(_hoja("Pedro"), "Pedro", D1, D2, "Mes actual", dt.datetime(2026, 10, 18, 9, 0))
+    assert pdf.startswith(b"%PDF")
+    vacio = ic.generar_hoja_pdf(_hoja("Nadie"), "Nadie", D1, D2, "Mes actual", dt.datetime(2026, 10, 18, 9, 0))
+    assert vacio.startswith(b"%PDF")
+    # un mes entero de turnos: varias hojas y las firmas siguen saliendo (no revienta)
+    muchas = pd.DataFrame({
+        "fecha": [dt.date(2026, 10, 1) + dt.timedelta(days=i // 2) for i in range(70)], "local": "Colon", "turno": ["Mañana", "Tarde"] * 35,
+        "rol": "Abrió y cerró", "hora_apertura": "08:00", "apertura": 3000.0, "hora_cierre": "14:00", "cierre": 3000.0, "diferencia": 0.0,
+        "entrega": float("nan"), "operaciones": 40.0, "estado": ic.CUADRA, "dif_estado": "", "ent_estado": "",
+    })
+    assert ic.generar_hoja_pdf(muchas, "Ana", D1, D2, "Mes", dt.datetime(2026, 10, 31)).count(b"/Type /Page\n") >= 2
+
+
+def test_hoja_en_el_bot_por_nombre_con_periodo_y_mensajes_de_error(monkeypatch):
+    bot = ti._bot_con_datos(monkeypatch)
+    datos = [ti._registros(), ti._ajustes()]
+    monkeypatch.setattr(bot, "_fresco", lambda *lectores: datos[: len(lectores)])
+    doc = bot.procesar_mensaje(111, "/hoja pedro", ["111"])
+    assert isinstance(doc, bot.Documento) and doc.contenido.startswith(b"%PDF") and doc.nombre == "hoja_pedro_20261001_20261018.pdf"
+    assert "Hoja de control de caja</b> — Pedro" in doc.texto and "Mes actual" in doc.texto
+    ant = bot.procesar_mensaje(111, "/hoja anterior PEDRO", ["111"])
+    assert ant.nombre == "hoja_pedro_20260901_20260930.pdf" and "No tiene turnos" in ant.texto
+    assert "Escribe el nombre" in bot.procesar_mensaje(111, "/hoja", ["111"])
+    assert "No encontré a nadie" in bot.procesar_mensaje(111, "/hoja zzz", ["111"])
+    assert isinstance(bot.procesar_mensaje(111, "/hoja ana", ["111"]), bot.Documento)         # una parte del nombre basta
+    datos[0] = pd.concat([ti._registros(), ti._registros().assign(nombre="Ana Torres", id=lambda d: d["id"] + "x")])
+    assert "Encontré varios" in bot.procesar_mensaje(111, "/hoja an", ["111"])              # dos nombres parecidos: pide el nombre completo
+    assert "hoja" in [c for c, _ in bot.COMANDOS_MENU]
+    import reportes as rp
+    assert "/hoja" in rp.AYUDA

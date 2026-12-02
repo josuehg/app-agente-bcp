@@ -83,6 +83,8 @@ AYUDA = (
     "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del ciclo en curso: del 29 al 28)\n"
     "/difdia\n"
     "   📅 Diferencias por día y por cajero (por defecto, los últimos 7 días)\n"
+    "/hoja\n"
+    "   ✍️ Hoja de un cajero para imprimir y firmar: sus turnos día por día (ej. <code>/hoja ana</code>, <code>/hoja ana anterior</code>)\n"
     "/patrones\n"
     "   🔎 Quién acumula diferencias sin autorizar o repite el mismo monto (últimos 14 días)\n"
     "/solicitudes\n"

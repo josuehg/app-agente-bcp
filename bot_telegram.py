@@ -34,6 +34,7 @@ for _nombre in ("streamlit", "streamlit.runtime.caching.cache_data_api", "stream
     logging.getLogger(_nombre).setLevel(logging.ERROR)
 
 import cuadre  # noqa: E402
+import informe_cajero as hoja  # noqa: E402
 import informe_diferencias as inf  # noqa: E402
 import reportes as rp  # noqa: E402
 import sheets_utils as sh  # noqa: E402
@@ -53,6 +54,7 @@ COMANDOS_MENU = [
     ("patrones", "Quién acumula diferencias o repite montos"),
     ("pdfdif", "PDF con las diferencias de todas las sucursales"),
     ("difdia", "Diferencias por día y por cajero"),
+    ("hoja", "Hoja del cajero para firmar (PDF)"),
     ("ayuda", "Ver todos los comandos"),
     ("id", "Ver tu chat id"),
 ]
@@ -225,6 +227,8 @@ def generar_respuesta(comando: str, argumento: str) -> str:
         return _pdf_diferencias(argumento, hoy)
     if comando == "difdia":
         return _diferencias_por_dia(argumento, hoy)
+    if comando == "hoja":
+        return _hoja_cajero(argumento, hoy)
     if comando == "diferencias":
         dias, filtro, todas = 7, [], False
         for p in argumento.split():
@@ -239,6 +243,34 @@ def generar_respuesta(comando: str, argumento: str) -> str:
             registros, hoy, dias, sh.umbral_alerta_diferencia(), " ".join(filtro), ajustes, todas
         )
     return "No conozco ese comando. Escribe /ayuda para ver los que hay."
+
+
+def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
+    """/hoja <cajero> [mes|anterior|ciclo|ciclo_actual|semana]: el PDF dia por dia de un cajero, para imprimir y firmar.
+    Por defecto, el mes en curso."""
+    clave, nombre = "mes", []
+    for p in argumento.split():
+        if p.lower() in ("mes", "anterior", "semana", "ciclo", "ciclo_actual"):
+            clave = p.lower()
+        else:
+            nombre.append(p)
+    texto = " ".join(nombre)
+    if not texto:
+        return "✍️ Escribe el nombre del cajero, por ejemplo: <code>/hoja ana</code> o <code>/hoja ana anterior</code>."
+    registros, ajustes = _fresco(sh.get_registros_df, sh.get_ajustes_df)
+    if registros is None or registros.empty:
+        return "📄 Todavía no hay registros."
+    candidatos = hoja.buscar_cajero(texto, hoja.nombres_de(registros))
+    if not candidatos:
+        return f"No encontré a nadie que se parezca a «{rp.esc(texto)}»."
+    if len(candidatos) > 1:
+        return "Encontré varios, escribe el nombre completo:\n" + "\n".join(f"• {rp.esc(x)}" for x in candidatos[:15])
+    persona = candidatos[0]
+    desde, hasta, titulo = inf.periodo_informe(clave, hoy)
+    tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
+    pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None))
+    nombre_pdf = f"hoja_{rp._clave(persona).replace(' ', '_')}_{desde:%Y%m%d}_{hasta:%Y%m%d}.pdf"
+    return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla))
 
 
 def _diferencias_por_dia(argumento: str, hoy) -> str:

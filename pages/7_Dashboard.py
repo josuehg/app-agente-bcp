@@ -19,6 +19,7 @@ import plotly.express as px
 import streamlit as st
 
 import cuadre
+import informe_cajero
 import informe_diferencias as inf
 import reportes as rp
 import sheets_utils as sh
@@ -2906,10 +2907,59 @@ with tab_cuadre:
                     file_name=f"diferencias_por_dia_y_cajero_{_dd:%Y%m%d}_{_hd:%Y%m%d}.csv", mime="text/csv", key="dia_caj_csv",
                 )
 
+    @st.fragment
+    def _hoja_del_cajero():
+        with st.expander("✍️ Hoja de un cajero para firmar (día por día, PDF)"):
+            st.caption(
+                "Los turnos de un cajero día por día (apertura, cierre, diferencia, entrega de caja, operaciones y estado), con sus "
+                "totales y el espacio para firmar. Es para entregar al trabajador: no lleva motivos ni quién autorizó."
+            )
+            _c1h, _c2h = st.columns([2, 3])
+            _nombres_h = informe_cajero.nombres_de(df)
+            _eleg_h = _c1h.selectbox("Cajero", ["— elige —"] + _nombres_h, key="hoja_cajero_nombre")
+            _op_h = {
+                "Mes actual": "mes", "Mes anterior": "anterior", "Ciclo cerrado (29 al 28)": "ciclo",
+                "Ciclo en curso": "ciclo_actual", "Rango de la barra lateral": "rango",
+            }
+            _per_h = _c2h.radio("Periodo", list(_op_h), horizontal=True, key="hoja_cajero_periodo")
+            _dh, _hh, _th = inf.periodo_informe(_op_h[_per_h], sh.hoy_local(), (desde, hasta))
+            st.caption(f"{_th} — del {_dh:%d/%m/%Y} al {_hh:%d/%m/%Y}")
+            if _eleg_h == "— elige —":
+                return
+            try:
+                _tab_h = informe_cajero.hoja_cajero(df, ajustes_df, _eleg_h, _dh, _hh)
+                _pdf_h = informe_cajero.generar_hoja_pdf(_tab_h, _eleg_h, _dh, _hh, _th, sh.ahora_local().replace(tzinfo=None))
+            except Exception as error:
+                st.error(f"No se pudo armar la hoja: {error}")
+                return
+            if _tab_h.empty:
+                st.info("Este cajero no tiene turnos en el periodo.")
+            else:
+                _t_h = informe_cajero.totales_hoja(_tab_h)
+                _k1, _k2, _k3, _k4 = st.columns(4)
+                _k1.metric("Días / turnos", f"{_t_h['dias']} / {_t_h['turnos']}")
+                _k2.metric("Operaciones", f"{_t_h['operaciones']:,}")
+                _k3.metric("Pendientes", _t_h["pendientes"], help=f"Faltantes S/ {_t_h['faltantes']:,.2f} · sobrantes S/ {_t_h['sobrantes']:,.2f}")
+                _k4.metric("Autorizadas", _t_h["autorizadas"])
+                _vista_h = _tab_h.drop(columns=["dif_estado", "ent_estado"]).rename(columns={
+                    "fecha": "Día", "local": "Local", "turno": "Turno", "rol": "Rol", "hora_apertura": "Hora apertura",
+                    "apertura": "Apertura (S/)", "hora_cierre": "Hora cierre", "cierre": "Cierre (S/)", "diferencia": "Diferencia (S/)",
+                    "entrega": "Entrega (S/)", "operaciones": "Operaciones", "estado": "Estado",
+                })
+                st.dataframe(
+                    sh.arrow_safe(_vista_h), width="stretch", hide_index=True,
+                    column_config={c: st.column_config.NumberColumn(format="%.2f") for c in ["Apertura (S/)", "Cierre (S/)", "Diferencia (S/)", "Entrega (S/)"]},
+                )
+            st.download_button(
+                "⬇️ Descargar la hoja para firmar (PDF)", data=_pdf_h, mime="application/pdf", key="hoja_cajero_pdf",
+                file_name=f"hoja_{_eleg_h.replace(' ', '_')}_{_dh:%Y%m%d}_{_hh:%Y%m%d}.pdf",
+            )
+
     with bloque_linea:
         _dibujar_linea_de_tiempo()
         _reporte_pdf_diferencias()
         _reporte_dia_cajero()
+        _hoja_del_cajero()
 
     with st.expander("📋 Resumen por turno (tabla, corte por corte y gráfico)"):
         st.dataframe(

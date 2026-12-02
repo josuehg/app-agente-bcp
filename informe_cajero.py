@@ -1,0 +1,264 @@
+"""
+Hoja de control de un CAJERO para revisar y firmar: una tabla dia por dia con sus turnos (apertura, cierre, diferencia, entrega de
+caja, operaciones y estado), con sus totales y el espacio para la firma. La usan el Dashboard y el comando /hoja del bot.
+
+Es un documento para ENTREGAR al trabajador: no lleva los motivos ni quien autorizo (eso es de uso interno, ver informe_diferencias).
+Logica pura (sin streamlit ni gspread) para poder probarla sin conexion.
+
+Que se le carga: el corte (Apertura -> Cierre) a quien ABRIO el turno; la entrega de caja (Cierre -> siguiente Apertura) a quien CERRO.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import unicodedata
+
+import pandas as pd
+
+from cuadre import UMBRAL_VERDE, calcular_cortes, calcular_saltos, marcar_autorizados
+from informe_diferencias import _soles, _t, _DIAS
+
+COLUMNAS_HOJA = [
+    "fecha", "local", "turno", "rol", "hora_apertura", "apertura", "hora_cierre", "cierre", "diferencia", "entrega",
+    "operaciones", "estado", "dif_estado", "ent_estado",
+]
+CUADRA, AUTORIZADA, PENDIENTE, SIN_CIERRE = "Cuadra", "Autorizada", "Pendiente", "Sin cierre"
+
+
+def _n(texto) -> str:
+    """Nombre comparable: sin acentos, sin mayusculas ni espacios de mas."""
+    s = unicodedata.normalize("NFKD", str(texto or ""))
+    return " ".join("".join(c for c in s if not unicodedata.combining(c)).lower().split())
+
+
+def nombres_de(registros: pd.DataFrame) -> list[str]:
+    """Los nombres que aparecen en los registros (uno por persona, sin repetidos por mayusculas o acentos)."""
+    if registros is None or registros.empty or "nombre" not in registros.columns:
+        return []
+    vistos: dict[str, str] = {}
+    for x in registros["nombre"].dropna().astype(str):
+        x = " ".join(x.split())
+        if x:
+            vistos.setdefault(_n(x), x)
+    return sorted(vistos.values(), key=_n)
+
+
+def buscar_cajero(texto: str, nombres) -> list[str]:
+    """Los nombres que se parecen a lo escrito (sin acentos ni mayusculas; vale una parte del nombre). Si el texto es
+    exactamente un nombre, solo ese."""
+    q = _n(texto)
+    if not q:
+        return []
+    exactos = [x for x in nombres if _n(x) == q]
+    return exactos or [x for x in nombres if q in _n(x)]
+
+
+def _estado_componente(valor, autorizado) -> str:
+    if valor is None or pd.isna(valor) or abs(float(valor)) <= UMBRAL_VERDE:
+        return ""
+    return AUTORIZADA if bool(autorizado) else PENDIENTE
+
+
+def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date) -> pd.DataFrame:
+    """Una fila por turno (corte) en que `persona` abrio o cerro, entre `desde` y `hasta`, de todos los locales."""
+    vacia = pd.DataFrame(columns=COLUMNAS_HOJA)
+    if registros is None or registros.empty or not str(persona).strip():
+        return vacia
+    quien = _n(persona)
+    reg = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
+    cortes, saltos = marcar_autorizados(
+        calcular_cortes(reg, ["local", "fecha", "turno"]), calcular_saltos(registros), ajustes
+    )
+    if cortes.empty:
+        return vacia
+    ops = {}
+    if "num_operaciones" in registros.columns:
+        ops = pd.to_numeric(registros["num_operaciones"], errors="coerce").groupby(registros["id"].astype(str)).last().to_dict()
+    salto_por_cierre = {}
+    if saltos is not None and not saltos.empty:
+        salto_por_cierre = {str(s["id_cierre"]): s for _, s in saltos.iterrows() if str(s.get("id_cierre", ""))}
+    filas = []
+    for _, c in cortes.iterrows():
+        abrio, cerro = _n(c["nombre"]) == quien, _n(c["nombre_cierre"]) == quien
+        if not (abrio or cerro):
+            continue
+        id_cierre = str(c.get("id_cierre", "") or "")
+        con_cierre = bool(str(c["hora_cierre"] or "").strip()) and pd.notna(c["cierre"])
+        if abrio and cerro:
+            rol = "Abrió y cerró"
+        elif abrio:
+            rol = f"Abrió; cerró {c['nombre_cierre'] or '—'}"
+        else:
+            rol = f"Cerró (abrió {c['nombre'] or '—'})"
+        dif = float(c["diferencia"]) if abrio and con_cierre and pd.notna(c["diferencia"]) else float("nan")
+        salto = salto_por_cierre.get(id_cierre) if (cerro and id_cierre) else None
+        ent = float(salto["diferencia"]) if salto is not None and pd.notna(salto["diferencia"]) else float("nan")
+        dif_estado = _estado_componente(dif, c["_autorizado"])
+        ent_estado = _estado_componente(ent, salto["_autorizado"]) if salto is not None else ""
+        if not con_cierre:
+            estado = SIN_CIERRE
+        elif PENDIENTE in (dif_estado, ent_estado):
+            estado = PENDIENTE
+        elif AUTORIZADA in (dif_estado, ent_estado):
+            estado = AUTORIZADA
+        else:
+            estado = CUADRA
+        filas.append({
+            "fecha": c["fecha"], "local": c["local"], "turno": c["turno"], "rol": rol,
+            "hora_apertura": str(c["hora_apertura"] or ""), "apertura": c["apertura"],
+            "hora_cierre": str(c["hora_cierre"] or ""), "cierre": c["cierre"] if con_cierre else float("nan"),
+            "diferencia": dif, "entrega": ent,
+            "operaciones": float(ops.get(id_cierre, float("nan"))) if abrio and id_cierre else float("nan"),
+            "estado": estado, "dif_estado": dif_estado, "ent_estado": ent_estado,
+        })
+    if not filas:
+        return vacia
+    return pd.DataFrame(filas, columns=COLUMNAS_HOJA).sort_values(["fecha", "hora_apertura", "local"], kind="stable").reset_index(drop=True)
+
+
+def totales_hoja(tabla: pd.DataFrame) -> dict:
+    """Dias y turnos trabajados, operaciones y las diferencias de mas de S/ UMBRAL_VERDE: pendientes (faltantes y sobrantes)
+    y ya autorizadas."""
+    t = {"dias": 0, "turnos": 0, "operaciones": 0, "pendientes": 0, "faltantes": 0.0, "sobrantes": 0.0, "autorizadas": 0, "monto_autorizado": 0.0}
+    if tabla is None or tabla.empty:
+        return t
+    t["dias"], t["turnos"] = int(tabla["fecha"].nunique()), int(len(tabla))
+    t["operaciones"] = int(tabla["operaciones"].fillna(0).sum())
+    for valor, est in (("diferencia", "dif_estado"), ("entrega", "ent_estado")):
+        pend = tabla.loc[tabla[est] == PENDIENTE, valor]
+        aut = tabla.loc[tabla[est] == AUTORIZADA, valor]
+        t["pendientes"] += int(len(pend))
+        t["faltantes"] += float(-pend[pend < 0].sum())
+        t["sobrantes"] += float(pend[pend > 0].sum())
+        t["autorizadas"] += int(len(aut))
+        t["monto_autorizado"] += float(aut.sum())
+    return t
+
+
+def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame) -> str:
+    """El texto corto (HTML de Telegram, un dato por linea) que acompana al PDF cuando lo manda el bot."""
+    import html
+
+    t = totales_hoja(tabla)
+    lineas = [f"📄 <b>Hoja de control de caja</b> — {html.escape(persona)}", f"📅 {html.escape(titulo_periodo)}"]
+    if not t["turnos"]:
+        return "\n".join(lineas + ["ℹ️ No tiene turnos en este periodo."])
+    lineas += [f"🗓️ Días trabajados: {t['dias']} · Turnos: {t['turnos']}", f"🔢 Operaciones: {t['operaciones']:,}"]
+    if t["pendientes"]:
+        lineas += [f"🔴 Diferencias pendientes: {t['pendientes']}", f"📉 Faltantes: S/ {_soles(t['faltantes'])}", f"📈 Sobrantes: S/ {_soles(t['sobrantes'])}"]
+    else:
+        lineas.append("✅ Sin diferencias pendientes")
+    if t["autorizadas"]:
+        lineas.append(f"🔷 Autorizadas: {t['autorizadas']}")
+    return "\n".join(lineas)
+
+
+def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: dt.date, titulo_periodo: str,
+                     generado: dt.datetime) -> bytes:
+    """El PDF (horizontal, A4) para imprimir y firmar. `tabla` viene de hoja_cajero()."""
+    from fpdf import FPDF
+    from fpdf.fonts import FontFace
+
+    AZUL, ROJO, NARANJA, VERDE, GRIS = (31, 56, 100), (190, 30, 45), (200, 110, 0), (30, 130, 60), (110, 110, 110)
+    ENCABEZADO = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=AZUL)
+
+    class Hoja(FPDF):
+        def footer(self):
+            self.set_y(-10)
+            self.set_font("Helvetica", "I", 7)
+            self.set_text_color(*GRIS)
+            self.cell(0, 4, _t(f"Hoja de control de caja - {persona} - {desde:%d/%m/%Y} al {hasta:%d/%m/%Y}"), align="L")
+            self.set_x(-40)
+            self.cell(30, 4, f"Página {self.page_no()}/{{nb}}", align="R")
+
+    pdf = Hoja(orientation="L", unit="mm", format="A4")
+    pdf.alias_nb_pages()
+    pdf.set_margins(10, 10, 10)
+    pdf.set_auto_page_break(True, margin=14)
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", "B", 17)
+    pdf.set_text_color(*AZUL)
+    pdf.cell(0, 8, _t("Hoja de control de caja"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(0, 0, 0)
+    pdf.cell(0, 6, _t(f"Cajero: {persona}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(0, 5, _t(f"{titulo_periodo}  ({desde:%d/%m/%Y} al {hasta:%d/%m/%Y})"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 8)
+    pdf.set_text_color(*GRIS)
+    pdf.multi_cell(
+        0, 4,
+        _t(f"Generado el {generado:%d/%m/%Y %H:%M}. La diferencia de un turno se carga a quien lo abrió; la entrega de caja (del Cierre a la "
+           f"siguiente Apertura), a quien cerró. Solo se marcan las de más de S/ {UMBRAL_VERDE:g}."),
+        new_x="LMARGIN", new_y="NEXT",
+    )
+    pdf.ln(2)
+
+    t = totales_hoja(tabla)
+    if tabla is None or tabla.empty:
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(*GRIS)
+        pdf.cell(0, 8, _t("No hay turnos de este cajero en el periodo."), new_x="LMARGIN", new_y="NEXT")
+    else:
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 8)
+        with pdf.table(
+            col_widths=(22, 30, 15, 38, 14, 24, 14, 24, 20, 22, 14, 28),
+            text_align=("LEFT", "LEFT", "LEFT", "LEFT", "CENTER", "RIGHT", "CENTER", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "CENTER"),
+            headings_style=ENCABEZADO, line_height=4.6,
+        ) as tabla_pdf:
+            fila = tabla_pdf.row()
+            for h in ("Día", "Local", "Turno", "Rol", "Aper.", "Apertura S/", "Cierre", "Cierre S/", "Dif. S/", "Entrega S/", "Ops.", "Estado"):
+                fila.cell(h)
+            for _, r in tabla.iterrows():
+                color_estado = {PENDIENTE: ROJO, AUTORIZADA: (30, 90, 160), SIN_CIERRE: NARANJA}.get(r["estado"], VERDE)
+                fila = tabla_pdf.row()
+                fila.cell(f"{_DIAS[r['fecha'].weekday()]} {r['fecha']:%d/%m}")
+                fila.cell(_t(r["local"]))
+                fila.cell(_t(r["turno"]))
+                fila.cell(_t(r["rol"]))
+                fila.cell(_t(r["hora_apertura"]))
+                fila.cell(_soles(r["apertura"]) if pd.notna(r["apertura"]) else "-")
+                fila.cell(_t(r["hora_cierre"]) or "-")
+                fila.cell(_soles(r["cierre"]) if pd.notna(r["cierre"]) else "-")
+                for valor, est in (("diferencia", "dif_estado"), ("entrega", "ent_estado")):
+                    v = r[valor]
+                    if pd.isna(v):
+                        fila.cell("-")
+                    else:
+                        marca = r[est] in (PENDIENTE, AUTORIZADA)
+                        fila.cell(_soles(v, True) + (" aut." if r[est] == AUTORIZADA else ""), style=FontFace(emphasis="BOLD" if marca else "", color=ROJO if r[est] == PENDIENTE else (0, 0, 0)))
+                fila.cell(f"{int(r['operaciones']):,}" if pd.notna(r["operaciones"]) else "-")
+                fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=color_estado))
+
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(0, 0, 0)
+        resumen = (
+            f"Días trabajados: {t['dias']}   ·   Turnos: {t['turnos']}   ·   Operaciones: {t['operaciones']:,}   ·   "
+            f"Diferencias pendientes: {t['pendientes']}"
+        )
+        if t["pendientes"]:
+            resumen += f" (faltantes S/ {_soles(t['faltantes'])}, sobrantes S/ {_soles(t['sobrantes'])})"
+        resumen += f"   ·   Autorizadas: {t['autorizadas']}"
+        pdf.cell(0, 5, _t(resumen), new_x="LMARGIN", new_y="NEXT")
+
+    # --- firmas (no se parten entre hojas)
+    if pdf.will_page_break(48):
+        pdf.add_page()
+    pdf.ln(6)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_text_color(*GRIS)
+    pdf.multi_cell(0, 4.5, _t("Con mi firma confirmo que revisé este detalle de mis turnos del periodo indicado."), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(14)
+    y = pdf.get_y()
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_text_color(0, 0, 0)
+    for x, rotulo in ((10, f"Firma del trabajador: {persona}"), (155, "Revisado por (administración)")):
+        pdf.line(x, y, x + 125, y)
+        pdf.set_xy(x, y + 1)
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.cell(125, 4.5, _t(rotulo))
+        pdf.set_xy(x, y + 7)
+        pdf.cell(125, 4.5, _t("DNI: ____________________        Fecha: ____ / ____ / ________"))
+    return bytes(pdf.output())
