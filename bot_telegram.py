@@ -52,6 +52,7 @@ COMANDOS_MENU = [
     ("diferencias", "Diferencias grandes sin autorizar"),
     ("patrones", "Quién acumula diferencias o repite montos"),
     ("pdfdif", "PDF con las diferencias de todas las sucursales"),
+    ("difdia", "Diferencias por día y por cajero"),
     ("ayuda", "Ver todos los comandos"),
     ("id", "Ver tu chat id"),
 ]
@@ -222,6 +223,8 @@ def generar_respuesta(comando: str, argumento: str) -> str:
         return rp.reporte_patrones(registros, ajustes, hoy, dias, " ".join(filtro))
     if comando == "pdfdif":
         return _pdf_diferencias(argumento, hoy)
+    if comando == "difdia":
+        return _diferencias_por_dia(argumento, hoy)
     if comando == "diferencias":
         dias, filtro, todas = 7, [], False
         for p in argumento.split():
@@ -236,6 +239,35 @@ def generar_respuesta(comando: str, argumento: str) -> str:
             registros, hoy, dias, sh.umbral_alerta_diferencia(), " ".join(filtro), ajustes, todas
         )
     return "No conozco ese comando. Escribe /ayuda para ver los que hay."
+
+
+def _diferencias_por_dia(argumento: str, hoy) -> str:
+    """/difdia [semana|mes|anterior|ciclo|ciclo_actual] [todas] [local o cajero]: un bloque por dia y una linea por cajero.
+    Por defecto, los ultimos 7 dias. Con un texto, filtra por local o, si no es un local, por el nombre del cajero."""
+    clave, todas, filtro = "semana", False, []
+    for p in argumento.split():
+        if p.lower() in ("mes", "anterior", "semana", "ciclo", "ciclo_actual"):
+            clave = p.lower()
+        elif p.lower() in ("todas", "todo", "todos"):
+            todas = True  # incluye tambien las ya autorizadas
+        else:
+            filtro.append(p)
+    registros, ajustes, conformidades = _fresco(sh.get_registros_df, sh.get_ajustes_df, sh.get_conformidades_df)
+    if registros is None or registros.empty:
+        return "📅 Todavía no hay registros."
+    texto = " ".join(filtro)
+    locales = rp.buscar_locales(texto, registros["local"].unique()) if texto else sorted(registros["local"].unique())
+    desde, hasta, titulo = inf.periodo_informe(clave, hoy)
+    rojas = inf.diferencias_rojas(registros, ajustes, conformidades, desde, hasta)
+    if texto and locales:
+        rojas = rojas[rojas["local"].isin(locales)]
+        titulo += f" · {', '.join(locales)}"
+    elif texto:  # no es un local: se busca como nombre de cajero
+        rojas = rojas[rojas["cargo_a"].map(rp._clave).str.contains(rp._clave(texto), regex=False)] if not rojas.empty else rojas
+        if rojas.empty:
+            return f"No encontré a nadie ni ningún local que se parezca a «{rp.esc(texto)}» con diferencias en ese período."
+        titulo += f" · {texto}"
+    return inf.texto_dia_cajero(inf.por_dia_y_cajero(rojas, todas), f"{titulo} ({desde:%d/%m} al {hasta:%d/%m})", todas)
 
 
 def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":

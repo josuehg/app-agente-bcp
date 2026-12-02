@@ -201,6 +201,66 @@ def resumen_por_sucursal(rojas: pd.DataFrame, locales) -> pd.DataFrame:
     return pd.DataFrame(salida, columns=["local", "pendientes", "faltantes", "sobrantes", "neto", "autorizadas", "monto_autorizado"])
 
 
+COLUMNAS_DIA_CAJERO = ["fecha", "cajero", "local", "cortes", "entregas", "faltantes", "sobrantes", "neto", "autorizadas"]
+_DIAS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+
+def por_dia_y_cajero(rojas: pd.DataFrame, incluir_autorizadas: bool = False) -> pd.DataFrame:
+    """Una fila por DIA y CAJERO (a quien se le carga: el corte a quien abrio, la entrega a quien cerro) y local, con sus
+    cortes/entregas, faltantes, sobrantes y neto. Sin incluir_autorizadas solo cuenta lo pendiente (los dias o cajeros
+    sin nada pendiente no salen); `autorizadas` siempre dice cuantas ya se autorizaron ese dia."""
+    if rojas is None or rojas.empty:
+        return pd.DataFrame(columns=COLUMNAS_DIA_CAJERO)
+    base = rojas if incluir_autorizadas else rojas[rojas["estado"] != ESTADO_AUTORIZADA]
+    salida = []
+    for (fecha, cajero, local), g in base.groupby(["fecha", "cargo_a", "local"], sort=False):
+        t = _totales(g)
+        n_aut = int(((rojas["fecha"] == fecha) & (rojas["cargo_a"] == cajero) & (rojas["local"] == local)
+                     & (rojas["estado"] == ESTADO_AUTORIZADA)).sum())
+        salida.append({
+            "fecha": fecha, "cajero": cajero, "local": local, "cortes": int((g["tipo"] == "Corte").sum()),
+            "entregas": int((g["tipo"] != "Corte").sum()), "faltantes": t["faltantes"], "sobrantes": t["sobrantes"],
+            "neto": t["neto"], "autorizadas": n_aut,
+        })
+    if not salida:
+        return pd.DataFrame(columns=COLUMNAS_DIA_CAJERO)
+    return pd.DataFrame(salida, columns=COLUMNAS_DIA_CAJERO).sort_values(["fecha", "cajero", "local"], kind="stable").reset_index(drop=True)
+
+
+def texto_dia_cajero(tabla: pd.DataFrame, titulo_periodo: str, incluir_autorizadas: bool = False) -> str:
+    """El reporte por dia y cajero para Telegram (HTML): un bloque por dia y una linea por cajero."""
+    import html
+
+    cab = f"📅 <b>Diferencias por día y cajero</b>\n{html.escape(titulo_periodo)}"
+    if tabla is None or tabla.empty:
+        return f"{cab}\n\n✅ No hay diferencias " + ("en el periodo." if incluir_autorizadas else "pendientes en el periodo.")
+    bloques = []
+    for fecha, g in tabla.groupby("fecha", sort=True):
+        lineas = [f"🗓️ <b>{_DIAS[fecha.weekday()]} {fecha:%d/%m}</b>"]
+        for _, r in g.iterrows():
+            partes = []
+            if r["faltantes"]:
+                partes.append(f"faltó S/ {_soles(r['faltantes'])}")
+            if r["sobrantes"]:
+                partes.append(f"sobró S/ {_soles(r['sobrantes'])}")
+            n = int(r["cortes"]) + int(r["entregas"])
+            detalle = []
+            if r["cortes"]:
+                detalle.append(f"{int(r['cortes'])} corte(s)")
+            if r["entregas"]:
+                detalle.append(f"{int(r['entregas'])} entrega(s)")
+            extra = f" · {int(r['autorizadas'])} autorizada(s)" if r["autorizadas"] else ""
+            lineas.append(
+                f"• {html.escape(str(r['cajero']))} ({html.escape(str(r['local']))}): {' y '.join(partes) or 'sin monto'} "
+                f"[{', '.join(detalle) or str(n)}]{extra}"
+            )
+        bloques.append("\n".join(lineas))
+    falt, sobr = float(tabla["faltantes"].sum()), float(tabla["sobrantes"].sum())
+    pie = (f"📉 Faltantes: S/ {_soles(falt)}\n📈 Sobrantes: S/ {_soles(sobr)}\n📊 Neto: S/ {_soles(sobr - falt, True)}\n"
+           f"👥 Cajeros con diferencias: {tabla['cajero'].nunique()}")
+    return cab + "\n\n" + "\n\n".join(bloques) + "\n\n" + pie
+
+
 def resumen_por_persona(rojas: pd.DataFrame) -> pd.DataFrame:
     """Lo PENDIENTE por trabajador (a quien se le carga: el corte a quien abrio, la entrega a quien cerro)."""
     columnas = ["persona", "cortes", "entregas", "faltantes", "sobrantes", "neto"]
@@ -365,6 +425,32 @@ def generar_pdf(rojas: pd.DataFrame, locales, desde: dt.date, hasta: dt.date, ti
                 fila.cell(_t(r["persona"]))
                 fila.cell(str(r["cortes"]))
                 fila.cell(str(r["entregas"]))
+                fila.cell(_soles(r["faltantes"]) if r["faltantes"] else "-", style=FontFace(color=ROJO))
+                fila.cell(_soles(r["sobrantes"]) if r["sobrantes"] else "-", style=FontFace(color=(30, 90, 160)))
+                fila.cell(_soles(r["neto"], True), style=FontFace(emphasis="BOLD"))
+
+    # --- por dia y cajero
+    por_dia = por_dia_y_cajero(rojas, incluir_autorizadas)
+    if not por_dia.empty:
+        if pdf.will_page_break(40):
+            pdf.add_page()
+        _titulo("Por día y cajero" + ("" if incluir_autorizadas else " (solo lo pendiente)"))
+        pdf.set_font("Helvetica", "", 8.5)
+        with pdf.table(
+            col_widths=(22, 38, 30, 14, 17, 17, 19, 19),
+            text_align=("LEFT", "LEFT", "LEFT", "CENTER", "CENTER", "RIGHT", "RIGHT", "RIGHT"),
+            headings_style=ENCABEZADO, line_height=5.2, width=176, align="LEFT",
+        ) as tabla:
+            fila = tabla.row()
+            for h in ("Día", "Cajero", "Sucursal", "Cortes", "Entregas", "Faltantes", "Sobrantes", "Neto (S/)"):
+                fila.cell(h)
+            for _, r in por_dia.iterrows():
+                fila = tabla.row()
+                fila.cell(f"{_DIAS[r['fecha'].weekday()]} {r['fecha']:%d/%m/%y}")
+                fila.cell(_t(r["cajero"]))
+                fila.cell(_t(r["local"]))
+                fila.cell(str(r["cortes"]) if r["cortes"] else "-")
+                fila.cell(str(r["entregas"]) if r["entregas"] else "-")
                 fila.cell(_soles(r["faltantes"]) if r["faltantes"] else "-", style=FontFace(color=ROJO))
                 fila.cell(_soles(r["sobrantes"]) if r["sobrantes"] else "-", style=FontFace(color=(30, 90, 160)))
                 fila.cell(_soles(r["neto"], True), style=FontFace(emphasis="BOLD"))

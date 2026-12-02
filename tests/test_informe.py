@@ -380,3 +380,59 @@ def test_el_pdf_automatico_forma_parte_de_las_tareas_del_bot_y_de_la_ayuda(monke
     prog.tick(dt.datetime(2026, 10, 29, 10, 0))
     assert len(enviados) == 2
     assert "el PDF de diferencias el día 29 de cada mes" in rp.AYUDA
+
+
+# ---------------------------------------------------------------------
+# Diferencias por dia y por cajero
+# ---------------------------------------------------------------------
+def _rojas(ajustes=None):
+    return inf.diferencias_rojas(_registros(), _ajustes() if ajustes is None else ajustes, None, dt.date(2026, 10, 1), dt.date(2026, 10, 31))
+
+
+def test_por_dia_y_cajero_agrupa_por_quien_se_le_carga():
+    t = inf.por_dia_y_cajero(_rojas())
+    assert list(t.columns) == inf.COLUMNAS_DIA_CAJERO
+    assert [(r.fecha.day, r.cajero) for r in t.itertuples()] == [(17, "Pedro"), (18, "Ana")]
+    pedro, ana = t.iloc[0], t.iloc[1]
+    assert (pedro["cortes"], pedro["entregas"], pedro["faltantes"], pedro["neto"]) == (1, 1, 100.0, -100.0)  # su corte -20 y su entrega -80
+    assert (ana["cortes"], ana["entregas"], ana["sobrantes"], ana["neto"]) == (1, 0, 3.0, 3.0)
+
+
+def test_por_dia_y_cajero_lo_autorizado_no_cuenta_salvo_que_se_pida():
+    r = _rojas(_ajustes(AJ_CORTE))
+    t = inf.por_dia_y_cajero(r)
+    pedro = t[t["cajero"] == "Pedro"].iloc[0]
+    assert (pedro["cortes"], pedro["entregas"], pedro["faltantes"], pedro["autorizadas"]) == (0, 1, 80.0, 1)
+    todo = inf.por_dia_y_cajero(r, incluir_autorizadas=True)
+    assert todo[todo["cajero"] == "Pedro"].iloc[0]["faltantes"] == 100.0
+    ambas = _rojas(_ajustes(AJ_CORTE, AJ_ENTREGA))
+    assert "Pedro" not in set(inf.por_dia_y_cajero(ambas)["cajero"])           # todo autorizado: no sale ese dia
+    assert inf.por_dia_y_cajero(pd.DataFrame(columns=inf.COLUMNAS_INFORME)).empty
+
+
+def test_texto_por_dia_y_cajero_un_bloque_por_dia_y_una_linea_por_cajero():
+    txt = inf.texto_dia_cajero(inf.por_dia_y_cajero(_rojas()), "Últimos 7 días (12/10 al 18/10)")
+    assert "🗓️ <b>sáb 17/10</b>\n• Pedro (Colon): faltó S/ 100.00 [1 corte(s), 1 entrega(s)]" in txt
+    assert "🗓️ <b>dom 18/10</b>\n• Ana (Colon): sobró S/ 3.00 [1 corte(s)]" in txt
+    assert txt.endswith("📉 Faltantes: S/ 100.00\n📈 Sobrantes: S/ 3.00\n📊 Neto: S/ -97.00\n👥 Cajeros con diferencias: 2")
+    vacio = inf.texto_dia_cajero(pd.DataFrame(columns=inf.COLUMNAS_DIA_CAJERO), "x")
+    assert "No hay diferencias pendientes" in vacio
+
+
+def test_el_pdf_incluye_la_seccion_por_dia_y_cajero():
+    pdf = inf.generar_pdf(_rojas(), ["Colon", "Zol A"], dt.date(2026, 10, 1), dt.date(2026, 10, 31), "Mes", dt.datetime(2026, 10, 18, 9, 0))
+    assert pdf.startswith(b"%PDF") and len(pdf) > 2000
+
+
+def test_difdia_en_el_bot_por_defecto_ultimos_7_dias_y_filtra_por_local_o_cajero(monkeypatch):
+    bot = _bot_con_datos(monkeypatch)
+    txt = bot.procesar_mensaje(111, "/difdia", ["111"])
+    assert "Últimos 7 días (12/10 al 18/10)" in txt and "• Pedro (Colon): faltó S/ 100.00" in txt and "• Ana (Colon)" in txt
+    assert "Pedro" not in bot.procesar_mensaje(111, "/difdia ana", ["111"]) and "• Ana" in bot.procesar_mensaje(111, "/difdia ana", ["111"])
+    assert "Zol" not in bot.procesar_mensaje(111, "/difdia colon", ["111"]) and "Pedro" in bot.procesar_mensaje(111, "/difdia colón", ["111"])
+    assert "No encontré" in bot.procesar_mensaje(111, "/difdia xyz", ["111"])
+    ciclo = bot.procesar_mensaje(111, "/difdia ciclo_actual", ["111"])
+    assert "Ciclo en curso" in ciclo and "• Pedro" in ciclo
+    assert "difdia" in [c for c, _ in bot.COMANDOS_MENU]
+    import reportes as rp
+    assert "/difdia" in rp.AYUDA

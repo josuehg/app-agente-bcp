@@ -2860,9 +2860,56 @@ with tab_cuadre:
             elif _listo:
                 st.caption("Cambiaste el periodo u opciones: toca «Preparar el PDF» otra vez.")
 
+    @st.fragment
+    def _reporte_dia_cajero():
+        with st.expander("📅 Diferencias por día y por cajero"):
+            st.caption(
+                "Una fila por día y cajero (el corte se le carga a quien abrió el turno; la entrega de caja, a quien cerró). "
+                "Incluye todas las sucursales y los cajeros, sin importar los filtros de la barra lateral."
+            )
+            _c1d, _c2d = st.columns([3, 2])
+            _op_d = {
+                "Ciclo cerrado (29 al 28)": "ciclo", "Ciclo en curso": "ciclo_actual", "Últimos 7 días": "semana",
+                "Mes actual": "mes", "Mes anterior": "anterior", "Rango de la barra lateral": "rango",
+            }
+            _eleg_d = _c1d.radio("Periodo", list(_op_d), horizontal=True, key="dia_caj_periodo", index=2)
+            _aut_d = _c2d.checkbox("Incluir las ya autorizadas", key="dia_caj_aut")
+            _dd, _hd, _td = inf.periodo_informe(_op_d[_eleg_d], sh.hoy_local(), (desde, hasta))
+            try:
+                try:
+                    _conf_d = sh.get_conformidades_df()
+                except Exception:
+                    _conf_d = None
+                _rojas_d = inf.diferencias_rojas(df, ajustes_df, _conf_d, _dd, _hd)
+            except Exception as error:
+                st.error(f"No se pudo armar el reporte: {error}")
+                return
+            _tab_d = inf.por_dia_y_cajero(_rojas_d, bool(_aut_d))
+            st.caption(f"{_td} — del {_dd:%d/%m/%Y} al {_hd:%d/%m/%Y}")
+            _cajeros_d = sorted(_tab_d["cajero"].unique()) if not _tab_d.empty else []
+            _solo_d = st.selectbox("Cajero", ["Todos"] + _cajeros_d, key="dia_caj_cajero")
+            if _solo_d != "Todos":
+                _tab_d = _tab_d[_tab_d["cajero"] == _solo_d]
+            if _tab_d.empty:
+                st.success("No hay diferencias en este periodo. ✅")
+            else:
+                _vista_d = _tab_d.rename(columns={
+                    "fecha": "Día", "cajero": "Cajero", "local": "Local", "cortes": "Cortes", "entregas": "Entregas",
+                    "faltantes": "Faltantes (S/)", "sobrantes": "Sobrantes (S/)", "neto": "Neto (S/)", "autorizadas": "Autorizadas",
+                })
+                st.dataframe(
+                    sh.arrow_safe(_vista_d), width="stretch", hide_index=True,
+                    column_config={c: st.column_config.NumberColumn(format="%.2f") for c in ["Faltantes (S/)", "Sobrantes (S/)", "Neto (S/)"]},
+                )
+                st.download_button(
+                    "⬇️ Descargar (CSV)", data=sh.arrow_safe(_vista_d).to_csv(index=False).encode("utf-8-sig"),
+                    file_name=f"diferencias_por_dia_y_cajero_{_dd:%Y%m%d}_{_hd:%Y%m%d}.csv", mime="text/csv", key="dia_caj_csv",
+                )
+
     with bloque_linea:
         _dibujar_linea_de_tiempo()
         _reporte_pdf_diferencias()
+        _reporte_dia_cajero()
 
     with st.expander("📋 Resumen por turno (tabla, corte por corte y gráfico)"):
         st.dataframe(
