@@ -1841,3 +1841,66 @@ def diferencias_abiertas(cortes, saltos, rechazadas: set, umbral: float = UMBRAL
     if not filas:
         return pd.DataFrame(columns=COLUMNAS_ABIERTAS)
     return pd.DataFrame(filas, columns=COLUMNAS_ABIERTAS).sort_values("momento", kind="stable").reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------
+# Ciclo de descuentos: del 29 al 28 (corte el dia 28)
+# ---------------------------------------------------------------------
+# Las diferencias de caja se liquidan en ciclos 29 -> 28 para que el descuento llegue al pago del dia 1
+# (los incentivos y metas siguen siendo por mes calendario, aparte). Lo del 29 al 31 cae en el ciclo siguiente.
+DIA_CORTE_CICLO = 28
+_MESES_CICLO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def _ultimo_dia_mes(f) -> int:
+    import calendar
+    return calendar.monthrange(f.year, f.month)[1]
+
+
+def _mes_anterior(f):
+    """El primer dia del mes anterior a f."""
+    primero = f.replace(day=1)
+    return (primero - _un_dia()).replace(day=1)
+
+
+def _un_dia():
+    import datetime as _dt
+    return _dt.timedelta(days=1)
+
+
+def etiqueta_ciclo(desde, hasta) -> str:
+    return f"{desde.day} {_MESES_CICLO[desde.month - 1]} – {hasta.day} {_MESES_CICLO[hasta.month - 1]} {hasta.year}"
+
+
+def ciclo_cerrado(hoy, corte: int = DIA_CORTE_CICLO):
+    """(desde, hasta, etiqueta) del ultimo ciclo YA cerrado: el que termina en el ultimo dia `corte` anterior a hoy.
+    Si hoy es el ultimo dia del mes y es el corte (28 de febrero), ese ciclo se da por cerrado."""
+    este = hoy.replace(day=min(corte, _ultimo_dia_mes(hoy)))
+    if hoy > este or (hoy == este and hoy.day == _ultimo_dia_mes(hoy)):
+        fin = este
+    else:
+        ant = _mes_anterior(hoy)
+        fin = ant.replace(day=min(corte, _ultimo_dia_mes(ant)))
+    ant_fin = _mes_anterior(fin)
+    inicio = ant_fin.replace(day=min(corte, _ultimo_dia_mes(ant_fin))) + _un_dia()
+    return inicio, fin, etiqueta_ciclo(inicio, fin)
+
+
+def ciclo_en_curso(hoy, corte: int = DIA_CORTE_CICLO):
+    """(desde, hasta, etiqueta) del ciclo que sigue al ultimo cerrado; `hasta` es el proximo dia de corte (o hoy si
+    todavia no llega, se ve hasta hoy)."""
+    _, fin_cerrado, _ = ciclo_cerrado(hoy, corte)
+    inicio = fin_cerrado + _un_dia()
+    sig = inicio.replace(day=1)
+    if inicio.day != 1:  # inicio es el 29: el corte es el 28 del mes siguiente
+        sig = (inicio.replace(day=1) + 32 * _un_dia()).replace(day=1)
+    corte_dia = min(corte, _ultimo_dia_mes(sig))
+    fin = sig.replace(day=corte_dia)
+    if fin < inicio:  # inicio dia 1 (febrero de 28 dias cerrado el 28): el corte es el 28 del mismo mes
+        fin = inicio.replace(day=min(corte, _ultimo_dia_mes(inicio)))
+    return inicio, fin, etiqueta_ciclo(inicio, fin)
+
+
+def dias_para_corte(hoy, corte: int = DIA_CORTE_CICLO) -> int:
+    """Dias que faltan para que cierre el ciclo en curso (0 = hoy es el corte)."""
+    return (ciclo_en_curso(hoy, corte)[1] - hoy).days

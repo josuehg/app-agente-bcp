@@ -33,6 +33,7 @@ from typing import NamedTuple
 for _nombre in ("streamlit", "streamlit.runtime.caching.cache_data_api", "streamlit.runtime.scriptrunner_utils.script_run_context"):
     logging.getLogger(_nombre).setLevel(logging.ERROR)
 
+import cuadre  # noqa: E402
 import informe_diferencias as inf  # noqa: E402
 import reportes as rp  # noqa: E402
 import sheets_utils as sh  # noqa: E402
@@ -238,10 +239,11 @@ def generar_respuesta(comando: str, argumento: str) -> str:
 
 
 def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
-    """/pdfdif [mes|anterior|semana] [todas] [local]: el PDF de las diferencias rojas (el mismo del Dashboard)."""
-    clave, todas, filtro = "mes", False, []
+    """/pdfdif [mes|anterior|ciclo|ciclo_actual|semana] [todas] [local]: el PDF de las diferencias rojas (el mismo del
+    Dashboard). Por defecto, el ciclo de descuentos en curso (29 -> 28)."""
+    clave, todas, filtro = "ciclo_actual", False, []
     for p in argumento.split():
-        if p.lower() in ("mes", "anterior", "semana"):
+        if p.lower() in ("mes", "anterior", "semana", "ciclo", "ciclo_actual"):
             clave = p.lower()
         elif p.lower() in ("todas", "todo", "todos"):
             todas = True  # incluye tambien las ya autorizadas
@@ -483,9 +485,9 @@ def hora_resumen() -> int | None:
 
 
 def dia_liquidacion() -> int | None:
-    """Dia del mes en que se manda la liquidacion de todos. Por defecto, el ULTIMO dia de cada mes
-    (se guarda como 31 y en los meses mas cortos sale el 30, 29 o 28). LIQUIDACION_DIA puede ser un
-    numero (por ejemplo 25), 'ultimo' o 'off' para apagarla."""
+    """Dia del mes en que se manda la liquidacion de DESCUENTOS del ciclo 29 -> 28 que acaba de cerrar. Por defecto, el
+    ULTIMO dia de cada mes (se guarda como 31 y en los meses mas cortos sale el 30, 29 o 28). LIQUIDACION_DIA puede ser un
+    numero (nunca antes del 29: el ciclo cierra el 28) o 'off' para apagarla."""
     valor = (sh._secreto("liquidacion_dia", "LIQUIDACION_DIA") or "ultimo").strip().lower()
     if valor in ("off", "no", "0", "apagado"):
         return None
@@ -498,9 +500,9 @@ def dia_liquidacion() -> int | None:
 
 
 def dia_liquidacion_final() -> int | None:
-    """Dia del mes en que se manda la liquidacion DEFINITIVA del mes anterior (LIQUIDACION_FINAL_DIA;
-    3 por defecto; 'off' la apaga)."""
-    valor = (sh._secreto("liquidacion_final_dia", "LIQUIDACION_FINAL_DIA") or "3").strip().lower()
+    """Dia del mes en que se manda una SEGUNDA liquidacion del ciclo ya cerrado, con lo autorizado hasta entonces
+    (LIQUIDACION_FINAL_DIA; apagada por defecto porque el descuento ya se aplico en el pago del dia 1; un numero la prende)."""
+    valor = (sh._secreto("liquidacion_final_dia", "LIQUIDACION_FINAL_DIA") or "off").strip().lower()
     if valor in ("off", "no", "0", "apagado"):
         return None
     try:
@@ -544,8 +546,8 @@ def silencio_incidencias():
 
 
 def dia_pdf_diferencias() -> int | None:
-    """Dia del mes en que se manda solo el PDF de diferencias del mes en curso (PDF_DIFERENCIAS_DIA; 29 por defecto;
-    'off' lo apaga). En los meses que no tienen ese dia (febrero) sale el ultimo dia del mes."""
+    """Dia del mes en que se manda solo el PDF de diferencias del ciclo 29 -> 28 recien cerrado (PDF_DIFERENCIAS_DIA;
+    29 por defecto, nunca antes; 'off' lo apaga). En febrero (sin dia 29) sale el ultimo dia del mes."""
     valor = (sh._secreto("pdf_diferencias_dia", "PDF_DIFERENCIAS_DIA") or "29").strip().lower()
     if valor in ("off", "no", "0", "apagado"):
         return None
@@ -629,19 +631,20 @@ class Programador:
             self.proximo_intento_resumen = time.time() + 600
 
     def _liquidacion(self, ahora) -> None:
-        """La liquidacion de todos los trabajadores, una vez al mes (el dia 30 a las 21:30). Si el bot
-        estaba apagado ese dia, sale en cuanto vuelve, siempre dentro del mismo mes."""
+        """La liquidacion de DESCUENTOS de todos los trabajadores (ciclo 29 -> 28 recien cerrado), una vez al mes
+        (el ultimo dia a las 21:30), para aplicarla en el pago del dia 1. Si el bot estaba apagado ese dia, sale en
+        cuanto vuelve, siempre dentro del mismo mes."""
         dia = dia_liquidacion()
         if dia is None:
             return
-        objetivo = min(dia, calendar.monthrange(ahora.year, ahora.month)[1])
+        objetivo = min(max(dia, 29), calendar.monthrange(ahora.year, ahora.month)[1])  # el ciclo cierra el 28
         if ahora.day < objetivo or (ahora.day == objetivo and ahora.hour * 60 + ahora.minute < hora_liquidacion()):
             return
         mes = ahora.strftime("%Y-%m")
         if mes in self.estado.get("ultima_liquidacion", []) or time.time() < self.proximo_intento_liquidacion:
             return
         try:
-            enviar_a_todos(self.token, generar_respuesta("liquidacion", ""))
+            enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo"))
             sh.guardar_estado_bot("ultima_liquidacion", mes, unico=True)
             self.estado["ultima_liquidacion"] = [mes]
             log("liquidación del mes enviada")
@@ -650,25 +653,25 @@ class Programador:
             self.proximo_intento_liquidacion = time.time() + 600
 
     def _liquidacion_final(self, ahora) -> None:
-        """La liquidacion DEFINITIVA del mes que acaba de cerrar (el dia 3 a las 10:00), ya con las
-        diferencias revisadas y autorizadas, y la lista de lo que sigue sin autorizar. Si el bot estaba
-        apagado, sale al volver, hasta 7 dias despues; luego ya no (seria una sorpresa tardia)."""
+        """Segunda liquidacion del ciclo 29 -> 28 ya cerrado (solo si LIQUIDACION_FINAL_DIA esta prendida), con lo
+        autorizado hasta ese dia y la lista de lo que sigue sin autorizar. Si el bot estaba apagado, sale al volver,
+        hasta 7 dias despues; luego ya no (seria una sorpresa tardia)."""
         dia = dia_liquidacion_final()
         if dia is None or ahora.day < dia or ahora.day > dia + 7:
             return
         if ahora.day == dia and ahora.hour * 60 + ahora.minute < hora_liquidacion_final():
             return
-        anterior = ahora.replace(day=1) - dt.timedelta(days=1)
-        mes = anterior.strftime("%Y-%m")
+        c_desde, c_hasta, _ = cuadre.ciclo_cerrado(ahora.date())
+        mes = c_hasta.strftime("%Y-%m")
         if mes in self.estado.get("ultima_liquidacion_final", []) or time.time() < self.proximo_intento_final:
             return
         try:
             registros = _fresco(sh.get_registros_df)
             hay_datos = not registros.empty and bool(
-                ((registros["fecha"] >= anterior.replace(day=1).date()) & (registros["fecha"] <= anterior.date())).any()
+                ((registros["fecha"] >= c_desde) & (registros["fecha"] <= c_hasta)).any()
             )
             if hay_datos:
-                enviar_a_todos(self.token, generar_respuesta("liquidacion", "anterior"))
+                enviar_a_todos(self.token, generar_respuesta("liquidacion", "ciclo"))
                 log("liquidación final del mes enviada")
             sh.guardar_estado_bot("ultima_liquidacion_final", mes, unico=True)
             self.estado["ultima_liquidacion_final"] = [mes]
@@ -694,19 +697,19 @@ class Programador:
             log(f"revisión de turnos: {type(e).__name__}: {e}")
 
     def _pdf_diferencias(self, ahora) -> None:
-        """El PDF de diferencias del mes en curso, una vez al mes (el dia 29 a las 10:00), para revisar y autorizar
-        antes de la liquidacion del ultimo dia. Si el bot estaba apagado, sale en cuanto vuelve, dentro del mismo mes."""
+        """El PDF de diferencias del ciclo 29 -> 28 recien cerrado, una vez al mes (el dia 29 a las 10:00), para revisar
+        y autorizar antes de la liquidacion del ultimo dia. Si el bot estaba apagado, sale en cuanto vuelve, dentro del mismo mes."""
         dia = dia_pdf_diferencias()
         if dia is None:
             return
-        objetivo = min(dia, calendar.monthrange(ahora.year, ahora.month)[1])
+        objetivo = min(max(dia, 29), calendar.monthrange(ahora.year, ahora.month)[1])  # el ciclo cierra el 28
         if ahora.day < objetivo or (ahora.day == objetivo and ahora.hour * 60 + ahora.minute < hora_pdf_diferencias()):
             return
         mes = ahora.strftime("%Y-%m")
         if mes in self.estado.get("ultimo_pdf_dif", []) or time.time() < self.proximo_intento_pdf:
             return
         try:
-            resultado = _pdf_diferencias("", ahora.date())
+            resultado = _pdf_diferencias("ciclo", ahora.date())
             if isinstance(resultado, Documento):
                 if enviar_documento_a_todos(self.token, resultado) == 0:
                     raise RuntimeError("Telegram no aceptó el archivo")
@@ -714,7 +717,7 @@ class Programador:
                 enviar_a_todos(self.token, resultado)
             sh.guardar_estado_bot("ultimo_pdf_dif", mes, unico=True)
             self.estado["ultimo_pdf_dif"] = [mes]
-            log("PDF de diferencias del mes enviado")
+            log("PDF de diferencias del ciclo enviado")
         except Exception as e:
             log(f"PDF de diferencias: {type(e).__name__}: {e}")
             self.proximo_intento_pdf = time.time() + 600

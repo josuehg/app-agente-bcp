@@ -18,7 +18,9 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import cuadre
 import informe_diferencias as inf
+import reportes as rp
 import sheets_utils as sh
 
 st.set_page_config(page_title="Dashboard - Agente BCP", page_icon="📊", layout="wide")
@@ -94,6 +96,19 @@ with st.sidebar:
         ini, fin = max(ini, fecha_min), min(fin, fecha_max)
         st.session_state["rango_fechas"] = (ini, fin) if ini <= fin else (fecha_min, fecha_max)
 
+    def _ver_ciclo(cerrado: bool) -> None:
+        """Atajo del rango de fechas: el ciclo de descuentos 29 -> 28 (el ultimo cerrado o el que va en curso)."""
+        hoy_ = sh.hoy_local()
+        ini, fin, _ = cuadre.ciclo_cerrado(hoy_) if cerrado else cuadre.ciclo_en_curso(hoy_)
+        ini, fin = max(ini, fecha_min), min(fin, hoy_, fecha_max)
+        st.session_state["rango_fechas"] = (ini, fin) if ini <= fin else (fecha_min, fecha_max)
+
+    _hoy_side = sh.hoy_local()
+    st.button(f"🧾 Ciclo cerrado ({cuadre.ciclo_cerrado(_hoy_side)[2].rsplit(' ', 1)[0]})", on_click=_ver_ciclo, args=(True,),
+              key="rango_ciclo_cerrado", width="stretch",
+              help="Las diferencias de caja se descuentan por ciclos del 29 al 28 (el descuento va en el pago del día 1).")
+    st.button(f"🧾 Ciclo en curso ({cuadre.ciclo_en_curso(_hoy_side)[2].rsplit(' ', 1)[0]})", on_click=_ver_ciclo, args=(False,),
+              key="rango_ciclo_actual", width="stretch")
     st.button("⏮️ Ver el mes anterior completo", on_click=_ver_mes, args=(True,), key="rango_mes_anterior", width="stretch")
     st.button("📅 Ver el mes en curso", on_click=_ver_mes, args=(False,), key="rango_mes_actual", width="stretch")
     # Por defecto, desde el 1 del mes actual (sin salirse del rango con datos). El valor inicial solo se da la
@@ -131,8 +146,8 @@ if not locales_sel or not turnos_sel:
 
 if sh.hoy_local().day <= 5 and desde >= sh.hoy_local().replace(day=1):
     st.sidebar.info(
-        "📌 Es inicio de mes: este rango NO incluye las diferencias del mes anterior. Toca «Ver el mes anterior "
-        "completo» para revisarlas y autorizarlas."
+        "📌 Es inicio de mes: este rango NO incluye las diferencias del ciclo que acaba de cerrar (29 al 28). Toca "
+        "«Ciclo cerrado» para revisarlas y autorizarlas."
     )
 
 df_filtrado = df[
@@ -2797,7 +2812,10 @@ with tab_cuadre:
                 "los motivos y quién autorizó."
             )
             _c1, _c2 = st.columns([3, 2])
-            _opciones_pdf = {"Mes actual": "mes", "Mes anterior": "anterior", "Rango de la barra lateral": "rango"}
+            _opciones_pdf = {
+                "Ciclo cerrado (29 al 28)": "ciclo", "Ciclo en curso": "ciclo_actual", "Mes actual": "mes",
+                "Mes anterior": "anterior", "Rango de la barra lateral": "rango",
+            }
             _eleg_pdf = _c1.radio("Periodo", list(_opciones_pdf), horizontal=True, key="pdf_dif_periodo")
             _incluir_pdf = _c2.checkbox(
                 "Incluir las ya autorizadas",
@@ -3186,330 +3204,402 @@ with tab_liquidacion:
     st.subheader("🧾 Liquidación por trabajador")
     if "conf_msg" in st.session_state:
         st.success(st.session_state.pop("conf_msg"))
-    st.caption(
-        "Usa los filtros de la izquierda (locales, turno y rango de fechas). "
-        "Excluye lo '🔷 Autorizado' y las diferencias de hasta S/ 1. Es una "
-        "ayuda para revisar, no un descuento automático: antes de descontar, "
-        "revisa cada ítem (puede ser un error al registrar)."
+    # --- Vista simple: lo que se descuenta (ciclo 29 -> 28) y lo que se paga de incentivo (mes), por trabajador
+    _hoy_liq = sh.hoy_local()
+    _c_cerr, _c_curso = cuadre.ciclo_cerrado(_hoy_liq), cuadre.ciclo_en_curso(_hoy_liq)
+    _eleg_ciclo = st.radio(
+        "Ciclo de descuentos",
+        ["cerrado", "en_curso"],
+        index=0 if (_hoy_liq.day >= 29 or _hoy_liq.day <= 5) else 1,
+        format_func=lambda k: f"🔒 Cerrado · {_c_cerr[2]}" if k == "cerrado" else f"⏳ En curso · {_c_curso[2]}",
+        horizontal=True,
+        key="liq_ciclo",
+        help="El descuento por diferencias va del 29 al 28 y se aplica en el pago del día 1. Los incentivos van aparte, por mes.",
     )
-    col_liq1, col_liq2 = st.columns(2)
-    compensar_liq = col_liq1.checkbox(
-        "Compensar faltantes con sobrantes", value=True,
-        help="Si está activo, el monto a revisar es solo lo que quede faltando después de restar los sobrantes.",
-    )
-    incluir_entregas_liq = col_liq2.checkbox(
-        "Incluir diferencias en entregas de caja", value=True,
-        help="Lo que no coincidió entre el Cierre de la persona y la Apertura siguiente.",
-    )
-
-    items_liq = sh.items_ticket(cortes_acumulado, saltos_para_acumulado, incluir_entregas_liq)
     try:
-        conformidades_df = sh.get_conformidades_df()
-    except Exception:
-        conformidades_df = pd.DataFrame(columns=sh.COLUMNAS_CONFORMIDAD)  # Google ocupado: sin la columna
-    items_liq_conf = sh.con_conformidad(items_liq, conformidades_df)
-    creditos_liq = sh.creditos_repuso(ajustes_df, desde, hasta, locales_sel)
-
-    # Incentivos por encuestas del periodo, segun la nota de su local en su mes.
-    encuestas_liq = sh.get_encuestas_df()
-    if not encuestas_liq.empty:
-        encuestas_liq = sh.con_estado_nota(encuestas_liq, sh.get_notas_df())
-        encuestas_liq = encuestas_liq[
-            encuestas_liq["fecha"].between(desde, hasta)
-            & encuestas_liq["local"].isin(locales_sel)
-            & (encuestas_liq["estado_pago"] != "No válido")
-        ]
-
-    def _incentivos_de(persona):
-        if encuestas_liq.empty:
-            return {"pagar": 0.0, "condicionado": 0.0, "no_aprobado": 0.0}
-        e = encuestas_liq[
-            (encuestas_liq["nombre"] == persona) & (encuestas_liq["estado_pago"] == "Pendiente")
-        ]
-        return {
-            "pagar": float(e.loc[e["estado_nota"] == "Aprobado", "incentivo"].sum()),
-            "condicionado": float(e.loc[e["estado_nota"] == "Condicionado", "incentivo"].sum()),
-            "no_aprobado": float(e.loc[e["estado_nota"] == "No aprobado", "incentivo"].sum()),
-        }
-
-    # Liquidacion lista a TODOS los que trabajaron en el periodo (aunque tengan 0
-    # diferencias) y al personal activo de los locales filtrados.
-    _trabajadores = set(df_filtrado["nombre"].dropna().astype(str)) - {""}
-    _personal_act = sh.get_personal_df()
-    if not _personal_act.empty:
-        _act = _personal_act[
-            (_personal_act["nombre"] != "")
-            & ~_personal_act["activo"].str.lower().isin({"no", "false", "0"})
-            & _personal_act["local"].isin(locales_sel)
-        ]
-        _trabajadores |= set(_act["nombre"])
-    personas_liq = sorted(
-        set(items_liq["persona"])
-        | set(creditos_liq["persona"])
-        | (set(encuestas_liq["nombre"]) if not encuestas_liq.empty else set())
-        | _trabajadores
-    )
-
-    # Datos solo INFORMATIVOS por persona: encuestas del periodo y turnos con la
-    # meta de operaciones cumplida (de los turnos donde trabajo y que ya cerraron).
-    _meta_liq = {}
-    for _, _c in config_df.iterrows():
-        _meta_liq[(_c["local"], "Mañana")] = int(_c["meta_ops_manana"])
-        _meta_liq[(_c["local"], "Tarde")] = int(_c["meta_ops_tarde"])
-    _tp = (
-        df_filtrado[["local", "fecha", "turno", "nombre"]]
-        .drop_duplicates()
-        .merge(ops_turnos[["local", "fecha", "turno", "operaciones"]], on=["local", "fecha", "turno"], how="left")
-    )
-    _tp["meta"] = [_meta_liq.get((l, t), 0) for l, t in zip(_tp["local"], _tp["turno"])]
-    _tp["con_meta"] = (_tp["meta"] > 0) & _tp["operaciones"].notna()
-    _tp["cumple"] = _tp["con_meta"] & (_tp["operaciones"] >= _tp["meta"])
-    stats_turnos_liq = _tp.groupby("nombre").agg(
-        trabajados=("turno", "size"), con_meta=("con_meta", "sum"), cumplidos=("cumple", "sum")
-    )
-    n_encuestas_liq = (
-        encuestas_liq.groupby("nombre").size().to_dict() if not encuestas_liq.empty else {}
-    )
-
-    # Operaciones de cada persona en el rango: las del Cierre de cada corte
-    # que ABRIO (misma atribucion que la diferencia). Sirve para calibrar un
-    # margen de error proporcional al trabajo.
-    ops_por_persona = (
-        cortes.assign(_ops=cortes["id_cierre"].map(_registros_por_id["num_operaciones"]).fillna(0))
-        .groupby("nombre")["_ops"]
-        .sum()
-        if not cortes.empty
-        else pd.Series(dtype=float)
-    )
-
-    if not personas_liq:
-        st.success("Sin diferencias para revisar en el rango seleccionado.")
-    else:
-        filas_resumen_liq = []
-        for _persona in personas_liq:
-            _t = sh.totales_ticket(items_liq[items_liq["persona"] == _persona], compensar_liq)
-            filas_resumen_liq.append(
-                {
-                    "Persona": _persona,
-                    "Ítems": int((items_liq["persona"] == _persona).sum()),
-                    "Conformidad": (
-                        f"{int(((items_liq_conf['persona'] == _persona) & (items_liq_conf['conformidad'] == 'Aceptó')).sum())}"
-                        f" de {int((items_liq_conf['persona'] == _persona).sum())}"
-                        if (items_liq_conf["persona"] == _persona).any()
-                        else ""
-                    ),
-                    "Faltantes (S/)": _t["faltantes"],
-                    "Sobrantes (S/)": _t["sobrantes"],
-                    "Neto (S/)": _t["neto"],
-                    "A revisar (S/)": _t["a_revisar"],
-                    "A favor (S/)": float(creditos_liq.loc[creditos_liq["persona"] == _persona, "monto"].sum()),
-                }
-            )
-            _ops = int(ops_por_persona.get(_persona, 0))
-            _asignado = float(pol_rep.loc[pol_rep["persona"] == _persona, "asignado"].sum())
-            filas_resumen_liq[-1]["Descuento asignado (S/)"] = _asignado
-            filas_resumen_liq[-1]["A descontar (S/)"] = max(
-                0.0, _asignado - filas_resumen_liq[-1]["A favor (S/)"]
-            )
-            filas_resumen_liq[-1]["Incentivo a pagar (S/)"] = _incentivos_de(_persona)["pagar"]
-            filas_resumen_liq[-1]["Operaciones"] = _ops
-            filas_resumen_liq[-1]["Encuestas llenadas"] = int(n_encuestas_liq.get(_persona, 0))
-            _st = stats_turnos_liq.loc[_persona] if _persona in stats_turnos_liq.index else None
-            filas_resumen_liq[-1]["Turnos trabajados"] = int(_st["trabajados"]) if _st is not None else 0
-            filas_resumen_liq[-1]["Turnos con meta"] = int(_st["con_meta"]) if _st is not None else 0
-            filas_resumen_liq[-1]["Meta cumplida"] = int(_st["cumplidos"]) if _st is not None else 0
-        resumen_liq = pd.DataFrame(filas_resumen_liq).sort_values(
-            ["A descontar (S/)", "A revisar (S/)"], ascending=False
+        try:
+            _conf_simple = sh.get_conformidades_df()
+        except Exception:
+            _conf_simple = None
+        _pagos, _info = rp.resumen_pago_ciclo(
+            df, config_df, sh.get_encuestas_df(), sh.get_notas_df(), sh.get_ajustes_df(), sh.get_personal_df(), _hoy_liq,
+            _eleg_ciclo, _conf_simple, locales_sel or None,
         )
-        st.dataframe(
-            sh.arrow_safe(resumen_liq),
-            width="stretch",
-            hide_index=True,
-            column_config={
-                c: st.column_config.NumberColumn(format="%.2f")
-                for c in ["Faltantes (S/)", "Sobrantes (S/)", "Neto (S/)", "A revisar (S/)", "A favor (S/)",
-                          "Descuento asignado (S/)", "A descontar (S/)", "Incentivo a pagar (S/)"]
-            },
+    except Exception as _e_pagos:
+        _pagos, _info = None, None
+        st.warning(
+            f"No pude armar el resumen de pagos ahora ({type(_e_pagos).__name__}). Toca «Actualizar datos» e intenta otra vez."
         )
-        st.caption(
-            "El descuento se define primero por SUCURSAL (pestaña Sucursales: pérdida neta, "
-            "franquicia y techo) y luego se reparte entre los operadores en proporción a lo que "
-            "le faltó a cada uno. Descuento asignado = su parte; A favor = plata que repuso de "
-            "su bolsillo (campo «Repuso» del ajuste); A descontar = Descuento asignado − A favor. "
-            "Faltantes, Sobrantes, Neto y A revisar son su vista individual, para seguimiento."
+    if _info is not None:
+        if _info["cerrado"]:
+            st.info(f"🔒 Ciclo {_info['etiqueta']} cerrado. Los descuentos se aplican en el pago del {_info['dia_pago']:%d/%m/%Y}.")
+        else:
+            _falta = "hoy es el corte" if _info["dias_para_corte"] == 0 else f"faltan {_info['dias_para_corte']} día(s) para el corte"
+            st.info(f"⏳ Ciclo {_info['etiqueta']} en curso: {_falta}. Los montos son provisionales.")
+        if _info["pendientes"]:
+            st.warning(
+                f"⚠️ Hay {_info['pendientes']} diferencia(s) sin autorizar en este ciclo: cuentan tal cual en el descuento. "
+                "Revísalas en la pestaña Cuadre o desde los botones de Telegram."
+            )
+        else:
+            st.success("✅ No quedan diferencias sin autorizar en este ciclo.")
+        _mi, _mf = _info["mes_incentivos"]
+        _m1, _m2, _m3 = st.columns(3)
+        _m1.metric("💸 A descontar", f"S/ {_info['total_descuento']:,.2f}")
+        _m2.metric(
+            "⭐ Incentivos a pagar", f"S/ {_info['total_incentivo']:,.2f}",
+            help=f"Del mes calendario (del {_mi:%d/%m} al {_mf:%d/%m}); solo los de locales con nota aprobada.",
         )
-
-        persona_liq = st.selectbox("Ticket de", resumen_liq["Persona"].tolist())
-        items_persona = items_liq[items_liq["persona"] == persona_liq]
-        creditos_persona = creditos_liq[creditos_liq["persona"] == persona_liq]
-        tot = sh.totales_ticket(items_persona, compensar_liq)
-        a_favor = float(creditos_persona["monto"].sum())
-
-        with st.container(border=True):
-            st.markdown(f"### 🧾 {persona_liq}")
-            st.caption(
-                f"Periodo: {desde} al {hasta} · Locales: {', '.join(locales_sel)}"
+        _m3.metric("👥 Con descuento", int((_pagos["A descontar (S/)"] > 0).sum()) if _pagos is not None and not _pagos.empty else 0)
+        if _pagos is None or _pagos.empty:
+            st.caption("Todavía no hay trabajadores con datos en este ciclo.")
+        else:
+            st.dataframe(
+                sh.arrow_safe(_pagos), width="stretch", hide_index=True,
+                column_config={c: st.column_config.NumberColumn(format="%.2f")
+                               for c in ["Faltantes (S/)", "A descontar (S/)", "Incentivo a pagar (S/)"]},
             )
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Faltantes", f"S/ {tot['faltantes']:,.2f}")
-            m2.metric("Sobrantes", f"S/ {tot['sobrantes']:,.2f}")
-            m3.metric("Neto", f"S/ {tot['neto']:+,.2f}")
-            m4, m5, m6 = st.columns(3)
-            m4.metric("A revisar", f"S/ {tot['a_revisar']:,.2f}")
-            m5.metric("A favor (repuso)", f"S/ {a_favor:,.2f}")
-            asignado_persona = float(pol_rep.loc[pol_rep["persona"] == persona_liq, "asignado"].sum())
-            m6.metric(
-                "Descuento asignado",
-                f"S/ {asignado_persona:,.2f}",
-                help="Su parte del descuento de la sucursal (pestaña Sucursales): proporcional a lo "
-                "que le faltó, después de la franquicia y con el techo de la sucursal.",
-            )
-            ops_persona = int(ops_por_persona.get(persona_liq, 0))
-            descuento_persona = max(0.0, asignado_persona - a_favor)
-            grandes_persona = pol_grandes[pol_grandes["persona"] == persona_liq]
-            m7, m8, m9 = st.columns(3)
-            m7.metric("Operaciones", f"{ops_persona:,}")
-            m8.metric(
-                "A descontar",
-                f"S/ {descuento_persona:,.2f}",
-                help="Descuento asignado − lo que repuso de su bolsillo.",
-            )
-            m9.metric(
-                "A investigar aparte",
-                f"{len(grandes_persona)} (S/ {grandes_persona['diferencia'].sum():+,.2f})",
-                help="Ítems grandes: no entran al reparto, se revisan uno por uno (pueden ser un error de registro).",
-            )
-
-            st.caption("Datos informativos del periodo (no afectan descuentos ni pagos):")
-            _stp = stats_turnos_liq.loc[persona_liq] if persona_liq in stats_turnos_liq.index else None
-            i1x, i2x, i3x = st.columns(3)
-            i1x.metric("Encuestas llenadas", int(n_encuestas_liq.get(persona_liq, 0)))
-            i2x.metric("Turnos trabajados", int(_stp["trabajados"]) if _stp is not None else 0)
-            i3x.metric(
-                "Turnos con meta cumplida",
-                (
-                    f"{int(_stp['cumplidos'])} de {int(_stp['con_meta'])}"
-                    if _stp is not None and int(_stp["con_meta"])
-                    else "sin meta"
-                ),
-                help="De los turnos donde trabajó, ya cerrados y con meta de operaciones definida.",
-            )
-
-            inc = _incentivos_de(persona_liq)
-            if any(inc.values()):
-                st.markdown(
-                    "**Incentivos por encuestas** (se pagan solo si la nota del local en el mes es de "
-                    f"{sh.UMBRAL_NOTA_LOCAL} o más; los ya pagados no aparecen aquí)"
-                )
-                _pend_p = encuestas_liq[
-                    (encuestas_liq["nombre"] == persona_liq)
-                    & (encuestas_liq["estado_pago"] == "Pendiente")
-                    & (encuestas_liq["estado_nota"] == "Aprobado")
-                ]
-                _por_medio = _pend_p.assign(
-                    medio_pago=_pend_p["medio_pago"].replace("", "Sin definir")
-                ).groupby("medio_pago")["incentivo"].sum()
-                if not _por_medio.empty:
-                    st.caption(
-                        "A pagar por forma de pago: "
-                        + " · ".join(f"{m}: S/ {monto:,.2f}" for m, monto in _por_medio.items())
-                    )
-                i1, i2, i3 = st.columns(3)
-                i1.metric("A pagar (local aprobado)", f"S/ {inc['pagar']:,.2f}")
-                i2.metric("Condicionado (falta la nota)", f"S/ {inc['condicionado']:,.2f}")
-                i3.metric("No se paga (nota no aprobada)", f"S/ {inc['no_aprobado']:,.2f}")
-                st.caption(
-                    f"Referencia (no es un movimiento): incentivos a pagar S/ {inc['pagar']:,.2f} − "
-                    f"a descontar S/ {descuento_persona:,.2f} = S/ {inc['pagar'] - descuento_persona:,.2f}. "
-                    "Cada concepto se paga o se descuenta por separado."
-                )
-
-            items_persona_conf = items_liq_conf[items_liq_conf["persona"] == persona_liq]
-            tabla_ticket = items_persona_conf.drop(columns=["persona", "id_cierre"]).rename(
-                columns={
-                    "tipo": "Tipo", "fecha": "Fecha", "local": "Local",
-                    "detalle": "Detalle", "diferencia": "Diferencia (S/)",
-                    "observaciones": "Observaciones", "conformidad": "Conformidad",
-                    "fecha_conformidad": "Fecha conformidad",
-                }
-            )
-            if not tabla_ticket.empty:
-                st.dataframe(
-                    sh.arrow_safe(tabla_ticket),
-                    width="stretch",
-                    hide_index=True,
-                    column_config={"Diferencia (S/)": st.column_config.NumberColumn(format="%+.2f")},
-                )
-            else:
-                st.caption("Sin diferencias propias por revisar.")
-
-            if not items_persona_conf.empty:
-                _aceptadas = int((items_persona_conf["conformidad"] == "Aceptó").sum())
-                st.caption(f"✍️ Conformidad del trabajador: {_aceptadas} de {len(items_persona_conf)} diferencias aceptadas.")
-                with st.expander("✍️ Registrar o cambiar la conformidad del trabajador"):
-                    st.caption(
-                        "Anota si ya le mostraste la diferencia y si la aceptó (idealmente con su firma en un acta). "
-                        "Queda guardado con su fecha; si cambia de opinión, registra de nuevo y manda el último."
-                    )
-                    _opciones_conf = {
-                        f"{r['fecha']} · {r['tipo']} · {r['local']} · {r['diferencia']:+,.2f}"
-                        + ("" if r["conformidad"] == "Sin registrar" else f" ({r['conformidad']})"): r
-                        for _, r in items_persona_conf.iterrows()
-                    }
-                    with st.form(f"conf_form_{persona_liq}"):
-                        _sel_conf = st.selectbox("Diferencia", list(_opciones_conf))
-                        _estado_conf = st.radio("Conformidad", sh.ESTADOS_CONFORMIDAD, horizontal=True)
-                        _fecha_conf = st.date_input(
-                            "Fecha en que se le mostró o aceptó", value=sh.hoy_local(), max_value=sh.hoy_local()
-                        )
-                        _quien_conf = st.text_input("Registrado por (opcional)")
-                        _nota_conf = st.text_input("Nota (opcional)", placeholder="Ej: firmó el acta / lo revisará")
-                        _guardar_conf = st.form_submit_button("Guardar conformidad", type="primary")
-                    if _guardar_conf:
-                        _it = _opciones_conf[_sel_conf]
-                        try:
-                            sh.guardar_conformidad({
-                                "tipo": _it["tipo"], "id_cierre": _it["id_cierre"], "local": _it["local"],
-                                "fecha": str(_it["fecha"]), "persona": persona_liq, "monto": float(_it["diferencia"]),
-                                "estado": _estado_conf, "fecha_conformidad": str(_fecha_conf),
-                                "registrado_por": _quien_conf.strip(), "nota": _nota_conf.strip(),
-                            })
-                        except Exception as error:
-                            st.error(f"No se pudo guardar la conformidad: {error}")
-                        else:
-                            st.session_state["conf_msg"] = f"Conformidad de {persona_liq}: {_estado_conf}."
-                            st.rerun()
-
-            tabla_favor = creditos_persona.drop(columns=["persona"]).rename(
-                columns={"fecha": "Fecha", "local": "Local", "monto": "Repuso (S/)", "motivo": "Motivo"}
-            )
-            if not tabla_favor.empty:
-                st.markdown("**A favor (repuso de su bolsillo):**")
-                st.dataframe(
-                    sh.arrow_safe(tabla_favor),
-                    width="stretch",
-                    hide_index=True,
-                    column_config={"Repuso (S/)": st.column_config.NumberColumn(format="%.2f")},
-                )
-
-            _csv = sh.arrow_safe(tabla_ticket)
-            if not tabla_favor.empty:
-                _csv = pd.concat(
-                    [
-                        _csv,
-                        sh.arrow_safe(
-                            tabla_favor.rename(columns={"Repuso (S/)": "Diferencia (S/)", "Motivo": "Detalle"})
-                            .assign(Tipo="A favor (repuso)")
-                        ),
-                    ],
-                    ignore_index=True,
-                )
             st.download_button(
-                "Descargar ticket (CSV)",
-                data=_csv.to_csv(index=False).encode("utf-8-sig"),
-                file_name=f"ticket_{persona_liq}_{desde}_{hasta}.csv".replace(" ", "_"),
+                "Descargar esta tabla (CSV)",
+                data=sh.arrow_safe(_pagos).to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"pagos_ciclo_{_info['desde']:%Y%m%d}_{_info['hasta']:%Y%m%d}.csv",
                 mime="text/csv",
             )
+        st.caption(
+            f"Incentivos: mes de {rp._MESES[_mi.month - 1]} (del {_mi:%d/%m} al {_mf:%d/%m}). Se pagan cuando BCP confirma "
+            "la nota, aparte del descuento. Es una ayuda para revisar, no un descuento automático: antes de descontar, "
+            "revisa cada ítem (puede ser un error al registrar)."
+        )
+    st.divider()
+    if st.toggle(
+        "🔍 Ver el detalle avanzado (ticket por trabajador, conformidad y reglas)",
+        key="liq_detalle",
+        help="Usa los filtros y el rango de fechas de la barra lateral.",
+    ):
+        st.caption(
+            "Usa los filtros de la izquierda (locales, turno y rango de fechas). "
+            "Excluye lo '🔷 Autorizado' y las diferencias de hasta S/ 1. Es una "
+            "ayuda para revisar, no un descuento automático: antes de descontar, "
+            "revisa cada ítem (puede ser un error al registrar)."
+        )
+        col_liq1, col_liq2 = st.columns(2)
+        compensar_liq = col_liq1.checkbox(
+            "Compensar faltantes con sobrantes", value=True,
+            help="Si está activo, el monto a revisar es solo lo que quede faltando después de restar los sobrantes.",
+        )
+        incluir_entregas_liq = col_liq2.checkbox(
+            "Incluir diferencias en entregas de caja", value=True,
+            help="Lo que no coincidió entre el Cierre de la persona y la Apertura siguiente.",
+        )
+
+        items_liq = sh.items_ticket(cortes_acumulado, saltos_para_acumulado, incluir_entregas_liq)
+        try:
+            conformidades_df = sh.get_conformidades_df()
+        except Exception:
+            conformidades_df = pd.DataFrame(columns=sh.COLUMNAS_CONFORMIDAD)  # Google ocupado: sin la columna
+        items_liq_conf = sh.con_conformidad(items_liq, conformidades_df)
+        creditos_liq = sh.creditos_repuso(ajustes_df, desde, hasta, locales_sel)
+
+        # Incentivos por encuestas del periodo, segun la nota de su local en su mes.
+        encuestas_liq = sh.get_encuestas_df()
+        if not encuestas_liq.empty:
+            encuestas_liq = sh.con_estado_nota(encuestas_liq, sh.get_notas_df())
+            encuestas_liq = encuestas_liq[
+                encuestas_liq["fecha"].between(desde, hasta)
+                & encuestas_liq["local"].isin(locales_sel)
+                & (encuestas_liq["estado_pago"] != "No válido")
+            ]
+
+        def _incentivos_de(persona):
+            if encuestas_liq.empty:
+                return {"pagar": 0.0, "condicionado": 0.0, "no_aprobado": 0.0}
+            e = encuestas_liq[
+                (encuestas_liq["nombre"] == persona) & (encuestas_liq["estado_pago"] == "Pendiente")
+            ]
+            return {
+                "pagar": float(e.loc[e["estado_nota"] == "Aprobado", "incentivo"].sum()),
+                "condicionado": float(e.loc[e["estado_nota"] == "Condicionado", "incentivo"].sum()),
+                "no_aprobado": float(e.loc[e["estado_nota"] == "No aprobado", "incentivo"].sum()),
+            }
+
+        # Liquidacion lista a TODOS los que trabajaron en el periodo (aunque tengan 0
+        # diferencias) y al personal activo de los locales filtrados.
+        _trabajadores = set(df_filtrado["nombre"].dropna().astype(str)) - {""}
+        _personal_act = sh.get_personal_df()
+        if not _personal_act.empty:
+            _act = _personal_act[
+                (_personal_act["nombre"] != "")
+                & ~_personal_act["activo"].str.lower().isin({"no", "false", "0"})
+                & _personal_act["local"].isin(locales_sel)
+            ]
+            _trabajadores |= set(_act["nombre"])
+        personas_liq = sorted(
+            set(items_liq["persona"])
+            | set(creditos_liq["persona"])
+            | (set(encuestas_liq["nombre"]) if not encuestas_liq.empty else set())
+            | _trabajadores
+        )
+
+        # Datos solo INFORMATIVOS por persona: encuestas del periodo y turnos con la
+        # meta de operaciones cumplida (de los turnos donde trabajo y que ya cerraron).
+        _meta_liq = {}
+        for _, _c in config_df.iterrows():
+            _meta_liq[(_c["local"], "Mañana")] = int(_c["meta_ops_manana"])
+            _meta_liq[(_c["local"], "Tarde")] = int(_c["meta_ops_tarde"])
+        _tp = (
+            df_filtrado[["local", "fecha", "turno", "nombre"]]
+            .drop_duplicates()
+            .merge(ops_turnos[["local", "fecha", "turno", "operaciones"]], on=["local", "fecha", "turno"], how="left")
+        )
+        _tp["meta"] = [_meta_liq.get((l, t), 0) for l, t in zip(_tp["local"], _tp["turno"])]
+        _tp["con_meta"] = (_tp["meta"] > 0) & _tp["operaciones"].notna()
+        _tp["cumple"] = _tp["con_meta"] & (_tp["operaciones"] >= _tp["meta"])
+        stats_turnos_liq = _tp.groupby("nombre").agg(
+            trabajados=("turno", "size"), con_meta=("con_meta", "sum"), cumplidos=("cumple", "sum")
+        )
+        n_encuestas_liq = (
+            encuestas_liq.groupby("nombre").size().to_dict() if not encuestas_liq.empty else {}
+        )
+
+        # Operaciones de cada persona en el rango: las del Cierre de cada corte
+        # que ABRIO (misma atribucion que la diferencia). Sirve para calibrar un
+        # margen de error proporcional al trabajo.
+        ops_por_persona = (
+            cortes.assign(_ops=cortes["id_cierre"].map(_registros_por_id["num_operaciones"]).fillna(0))
+            .groupby("nombre")["_ops"]
+            .sum()
+            if not cortes.empty
+            else pd.Series(dtype=float)
+        )
+
+        if not personas_liq:
+            st.success("Sin diferencias para revisar en el rango seleccionado.")
+        else:
+            filas_resumen_liq = []
+            for _persona in personas_liq:
+                _t = sh.totales_ticket(items_liq[items_liq["persona"] == _persona], compensar_liq)
+                filas_resumen_liq.append(
+                    {
+                        "Persona": _persona,
+                        "Ítems": int((items_liq["persona"] == _persona).sum()),
+                        "Conformidad": (
+                            f"{int(((items_liq_conf['persona'] == _persona) & (items_liq_conf['conformidad'] == 'Aceptó')).sum())}"
+                            f" de {int((items_liq_conf['persona'] == _persona).sum())}"
+                            if (items_liq_conf["persona"] == _persona).any()
+                            else ""
+                        ),
+                        "Faltantes (S/)": _t["faltantes"],
+                        "Sobrantes (S/)": _t["sobrantes"],
+                        "Neto (S/)": _t["neto"],
+                        "A revisar (S/)": _t["a_revisar"],
+                        "A favor (S/)": float(creditos_liq.loc[creditos_liq["persona"] == _persona, "monto"].sum()),
+                    }
+                )
+                _ops = int(ops_por_persona.get(_persona, 0))
+                _asignado = float(pol_rep.loc[pol_rep["persona"] == _persona, "asignado"].sum())
+                filas_resumen_liq[-1]["Descuento asignado (S/)"] = _asignado
+                filas_resumen_liq[-1]["A descontar (S/)"] = max(
+                    0.0, _asignado - filas_resumen_liq[-1]["A favor (S/)"]
+                )
+                filas_resumen_liq[-1]["Incentivo a pagar (S/)"] = _incentivos_de(_persona)["pagar"]
+                filas_resumen_liq[-1]["Operaciones"] = _ops
+                filas_resumen_liq[-1]["Encuestas llenadas"] = int(n_encuestas_liq.get(_persona, 0))
+                _st = stats_turnos_liq.loc[_persona] if _persona in stats_turnos_liq.index else None
+                filas_resumen_liq[-1]["Turnos trabajados"] = int(_st["trabajados"]) if _st is not None else 0
+                filas_resumen_liq[-1]["Turnos con meta"] = int(_st["con_meta"]) if _st is not None else 0
+                filas_resumen_liq[-1]["Meta cumplida"] = int(_st["cumplidos"]) if _st is not None else 0
+            resumen_liq = pd.DataFrame(filas_resumen_liq).sort_values(
+                ["A descontar (S/)", "A revisar (S/)"], ascending=False
+            )
+            st.dataframe(
+                sh.arrow_safe(resumen_liq),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    c: st.column_config.NumberColumn(format="%.2f")
+                    for c in ["Faltantes (S/)", "Sobrantes (S/)", "Neto (S/)", "A revisar (S/)", "A favor (S/)",
+                              "Descuento asignado (S/)", "A descontar (S/)", "Incentivo a pagar (S/)"]
+                },
+            )
+            st.caption(
+                "El descuento se define primero por SUCURSAL (pestaña Sucursales: pérdida neta, "
+                "franquicia y techo) y luego se reparte entre los operadores en proporción a lo que "
+                "le faltó a cada uno. Descuento asignado = su parte; A favor = plata que repuso de "
+                "su bolsillo (campo «Repuso» del ajuste); A descontar = Descuento asignado − A favor. "
+                "Faltantes, Sobrantes, Neto y A revisar son su vista individual, para seguimiento."
+            )
+
+            persona_liq = st.selectbox("Ticket de", resumen_liq["Persona"].tolist())
+            items_persona = items_liq[items_liq["persona"] == persona_liq]
+            creditos_persona = creditos_liq[creditos_liq["persona"] == persona_liq]
+            tot = sh.totales_ticket(items_persona, compensar_liq)
+            a_favor = float(creditos_persona["monto"].sum())
+
+            with st.container(border=True):
+                st.markdown(f"### 🧾 {persona_liq}")
+                st.caption(
+                    f"Periodo: {desde} al {hasta} · Locales: {', '.join(locales_sel)}"
+                )
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Faltantes", f"S/ {tot['faltantes']:,.2f}")
+                m2.metric("Sobrantes", f"S/ {tot['sobrantes']:,.2f}")
+                m3.metric("Neto", f"S/ {tot['neto']:+,.2f}")
+                m4, m5, m6 = st.columns(3)
+                m4.metric("A revisar", f"S/ {tot['a_revisar']:,.2f}")
+                m5.metric("A favor (repuso)", f"S/ {a_favor:,.2f}")
+                asignado_persona = float(pol_rep.loc[pol_rep["persona"] == persona_liq, "asignado"].sum())
+                m6.metric(
+                    "Descuento asignado",
+                    f"S/ {asignado_persona:,.2f}",
+                    help="Su parte del descuento de la sucursal (pestaña Sucursales): proporcional a lo "
+                    "que le faltó, después de la franquicia y con el techo de la sucursal.",
+                )
+                ops_persona = int(ops_por_persona.get(persona_liq, 0))
+                descuento_persona = max(0.0, asignado_persona - a_favor)
+                grandes_persona = pol_grandes[pol_grandes["persona"] == persona_liq]
+                m7, m8, m9 = st.columns(3)
+                m7.metric("Operaciones", f"{ops_persona:,}")
+                m8.metric(
+                    "A descontar",
+                    f"S/ {descuento_persona:,.2f}",
+                    help="Descuento asignado − lo que repuso de su bolsillo.",
+                )
+                m9.metric(
+                    "A investigar aparte",
+                    f"{len(grandes_persona)} (S/ {grandes_persona['diferencia'].sum():+,.2f})",
+                    help="Ítems grandes: no entran al reparto, se revisan uno por uno (pueden ser un error de registro).",
+                )
+
+                st.caption("Datos informativos del periodo (no afectan descuentos ni pagos):")
+                _stp = stats_turnos_liq.loc[persona_liq] if persona_liq in stats_turnos_liq.index else None
+                i1x, i2x, i3x = st.columns(3)
+                i1x.metric("Encuestas llenadas", int(n_encuestas_liq.get(persona_liq, 0)))
+                i2x.metric("Turnos trabajados", int(_stp["trabajados"]) if _stp is not None else 0)
+                i3x.metric(
+                    "Turnos con meta cumplida",
+                    (
+                        f"{int(_stp['cumplidos'])} de {int(_stp['con_meta'])}"
+                        if _stp is not None and int(_stp["con_meta"])
+                        else "sin meta"
+                    ),
+                    help="De los turnos donde trabajó, ya cerrados y con meta de operaciones definida.",
+                )
+
+                inc = _incentivos_de(persona_liq)
+                if any(inc.values()):
+                    st.markdown(
+                        "**Incentivos por encuestas** (se pagan solo si la nota del local en el mes es de "
+                        f"{sh.UMBRAL_NOTA_LOCAL} o más; los ya pagados no aparecen aquí)"
+                    )
+                    _pend_p = encuestas_liq[
+                        (encuestas_liq["nombre"] == persona_liq)
+                        & (encuestas_liq["estado_pago"] == "Pendiente")
+                        & (encuestas_liq["estado_nota"] == "Aprobado")
+                    ]
+                    _por_medio = _pend_p.assign(
+                        medio_pago=_pend_p["medio_pago"].replace("", "Sin definir")
+                    ).groupby("medio_pago")["incentivo"].sum()
+                    if not _por_medio.empty:
+                        st.caption(
+                            "A pagar por forma de pago: "
+                            + " · ".join(f"{m}: S/ {monto:,.2f}" for m, monto in _por_medio.items())
+                        )
+                    i1, i2, i3 = st.columns(3)
+                    i1.metric("A pagar (local aprobado)", f"S/ {inc['pagar']:,.2f}")
+                    i2.metric("Condicionado (falta la nota)", f"S/ {inc['condicionado']:,.2f}")
+                    i3.metric("No se paga (nota no aprobada)", f"S/ {inc['no_aprobado']:,.2f}")
+                    st.caption(
+                        f"Referencia (no es un movimiento): incentivos a pagar S/ {inc['pagar']:,.2f} − "
+                        f"a descontar S/ {descuento_persona:,.2f} = S/ {inc['pagar'] - descuento_persona:,.2f}. "
+                        "Cada concepto se paga o se descuenta por separado."
+                    )
+
+                items_persona_conf = items_liq_conf[items_liq_conf["persona"] == persona_liq]
+                tabla_ticket = items_persona_conf.drop(columns=["persona", "id_cierre"]).rename(
+                    columns={
+                        "tipo": "Tipo", "fecha": "Fecha", "local": "Local",
+                        "detalle": "Detalle", "diferencia": "Diferencia (S/)",
+                        "observaciones": "Observaciones", "conformidad": "Conformidad",
+                        "fecha_conformidad": "Fecha conformidad",
+                    }
+                )
+                if not tabla_ticket.empty:
+                    st.dataframe(
+                        sh.arrow_safe(tabla_ticket),
+                        width="stretch",
+                        hide_index=True,
+                        column_config={"Diferencia (S/)": st.column_config.NumberColumn(format="%+.2f")},
+                    )
+                else:
+                    st.caption("Sin diferencias propias por revisar.")
+
+                if not items_persona_conf.empty:
+                    _aceptadas = int((items_persona_conf["conformidad"] == "Aceptó").sum())
+                    st.caption(f"✍️ Conformidad del trabajador: {_aceptadas} de {len(items_persona_conf)} diferencias aceptadas.")
+                    with st.expander("✍️ Registrar o cambiar la conformidad del trabajador"):
+                        st.caption(
+                            "Anota si ya le mostraste la diferencia y si la aceptó (idealmente con su firma en un acta). "
+                            "Queda guardado con su fecha; si cambia de opinión, registra de nuevo y manda el último."
+                        )
+                        _opciones_conf = {
+                            f"{r['fecha']} · {r['tipo']} · {r['local']} · {r['diferencia']:+,.2f}"
+                            + ("" if r["conformidad"] == "Sin registrar" else f" ({r['conformidad']})"): r
+                            for _, r in items_persona_conf.iterrows()
+                        }
+                        with st.form(f"conf_form_{persona_liq}"):
+                            _sel_conf = st.selectbox("Diferencia", list(_opciones_conf))
+                            _estado_conf = st.radio("Conformidad", sh.ESTADOS_CONFORMIDAD, horizontal=True)
+                            _fecha_conf = st.date_input(
+                                "Fecha en que se le mostró o aceptó", value=sh.hoy_local(), max_value=sh.hoy_local()
+                            )
+                            _quien_conf = st.text_input("Registrado por (opcional)")
+                            _nota_conf = st.text_input("Nota (opcional)", placeholder="Ej: firmó el acta / lo revisará")
+                            _guardar_conf = st.form_submit_button("Guardar conformidad", type="primary")
+                        if _guardar_conf:
+                            _it = _opciones_conf[_sel_conf]
+                            try:
+                                sh.guardar_conformidad({
+                                    "tipo": _it["tipo"], "id_cierre": _it["id_cierre"], "local": _it["local"],
+                                    "fecha": str(_it["fecha"]), "persona": persona_liq, "monto": float(_it["diferencia"]),
+                                    "estado": _estado_conf, "fecha_conformidad": str(_fecha_conf),
+                                    "registrado_por": _quien_conf.strip(), "nota": _nota_conf.strip(),
+                                })
+                            except Exception as error:
+                                st.error(f"No se pudo guardar la conformidad: {error}")
+                            else:
+                                st.session_state["conf_msg"] = f"Conformidad de {persona_liq}: {_estado_conf}."
+                                st.rerun()
+
+                tabla_favor = creditos_persona.drop(columns=["persona"]).rename(
+                    columns={"fecha": "Fecha", "local": "Local", "monto": "Repuso (S/)", "motivo": "Motivo"}
+                )
+                if not tabla_favor.empty:
+                    st.markdown("**A favor (repuso de su bolsillo):**")
+                    st.dataframe(
+                        sh.arrow_safe(tabla_favor),
+                        width="stretch",
+                        hide_index=True,
+                        column_config={"Repuso (S/)": st.column_config.NumberColumn(format="%.2f")},
+                    )
+
+                _csv = sh.arrow_safe(tabla_ticket)
+                if not tabla_favor.empty:
+                    _csv = pd.concat(
+                        [
+                            _csv,
+                            sh.arrow_safe(
+                                tabla_favor.rename(columns={"Repuso (S/)": "Diferencia (S/)", "Motivo": "Detalle"})
+                                .assign(Tipo="A favor (repuso)")
+                            ),
+                        ],
+                        ignore_index=True,
+                    )
+                st.download_button(
+                    "Descargar ticket (CSV)",
+                    data=_csv.to_csv(index=False).encode("utf-8-sig"),
+                    file_name=f"ticket_{persona_liq}_{desde}_{hasta}.csv".replace(" ", "_"),
+                    mime="text/csv",
+                )
 
 with tab_sucursales:
     # -------------------------------------------------------------

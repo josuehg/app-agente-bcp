@@ -19,6 +19,9 @@ from datetime import date, timedelta
 import pandas as pd
 
 from cuadre import (
+    ciclo_cerrado,
+    ciclo_en_curso,
+    dias_para_corte,
     ESTADO_NO_SE_ABONA,
     ESTADO_PENDIENTE_PAGO,
     UMBRAL_ALERTA_DIFERENCIA,
@@ -74,11 +77,11 @@ AYUDA = (
     "   🏪 Balance por sucursal: faltantes, sobrantes, lo autorizado y el descuento según la política\n"
     "/liquidacion\n"
     "   🧾 Liquidación de cada trabajador: faltantes, a descontar, incentivos, operaciones y metas "
-    "(con <code>anterior</code>: la definitiva del mes pasado, con lo que sigue sin autorizar)\n"
+    "(con <code>ciclo</code>: la definitiva del ciclo de descuentos que acaba de cerrar, del 29 al 28, con lo que sigue sin autorizar)\n"
     "/diferencias\n"
     "   🔎 Diferencias de más de S/ {umbral:g} que todavía NO están autorizadas (últimos 7 días)\n"
     "/pdfdif\n"
-    "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del mes)\n"
+    "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del ciclo en curso: del 29 al 28)\n"
     "/patrones\n"
     "   🔎 Quién acumula diferencias sin autorizar o repite el mismo monto (últimos 14 días)\n"
     "/solicitudes\n"
@@ -99,13 +102,14 @@ AYUDA = (
     "• Para incluir también las ya autorizadas:\n"
     "   <code>/diferencias todas</code>\n"
     "• El PDF de diferencias del mes pasado, de la semana, con las autorizadas o de un solo local:\n"
+    "   <code>/pdfdif ciclo</code> (el ciclo 29 al 28 ya cerrado)\n"
     "   <code>/pdfdif anterior</code>\n"
     "   <code>/pdfdif semana</code>\n"
     "   <code>/pdfdif todas</code>\n"
     "   <code>/pdfdif anterior colon</code>\n"
     "• La liquidación de un trabajador o de un local:\n"
     "   <code>/liquidacion ana</code>\n"
-    "   <code>/liquidacion anterior colon</code>\n"
+    "   <code>/liquidacion ciclo colon</code>\n"
     "• Balance de otro período (hoy, semana, mes o anterior):\n"
     "   <code>/sucursales anterior</code>\n"
     "• Ranking de otro período (hoy, semana, mes o anterior):\n"
@@ -113,8 +117,8 @@ AYUDA = (
     "   <code>/ranking anterior colon</code>\n"
     "\n"
     "🔔 Además te aviso solo: diferencias grandes, pedidos nuevos, fallas reportadas (y te recuerdo si nadie las atiende), "
-    "turnos sin cerrar, un resumen cada noche, el PDF de diferencias el día 29 de cada mes, "
-    "la liquidación de todos los trabajadores el último día de cada mes y la definitiva el día 3.\n"
+    "turnos sin cerrar, un resumen cada noche, el PDF de diferencias el día 29 de cada mes (ciclo 29 al 28 ya cerrado) "
+    "y la liquidación de descuentos de todos los trabajadores el último día de cada mes, para el pago del día 1.\n"
     "✅ Si tu id de usuario está en la lista de autorizadores, las alertas de diferencias traen botones para <b>autorizar</b> o "
     "<b>rechazar</b> sin entrar al Dashboard. Escribe /id para ver tu id.\n"
     "🆔 /id — tu número de chat y tu id de usuario"
@@ -624,7 +628,9 @@ def texto_turno_sin_cerrar(t: dict) -> str:
 # ---------------------------------------------------------------------
 # /ranking: trabajadores por operaciones
 # ---------------------------------------------------------------------
-PERIODOS_RANKING = ("hoy", "semana", "mes", "anterior")
+# "ciclo" = el ultimo ciclo de descuentos CERRADO (29 -> 28); "ciclo_actual" = el que va en curso
+PERIODOS_RANKING = ("hoy", "semana", "mes", "anterior", "ciclo", "ciclo_actual")
+PERIODOS_DEFINITIVOS = ("anterior", "ciclo")
 
 
 def rango_periodo(periodo: str, hoy: date) -> tuple[date, date, str]:
@@ -636,6 +642,12 @@ def rango_periodo(periodo: str, hoy: date) -> tuple[date, date, str]:
     if periodo == "anterior":
         fin = hoy.replace(day=1) - timedelta(days=1)
         return fin.replace(day=1), fin, f"{_MESES[fin.month - 1]} {fin.year}"
+    if periodo == "ciclo":
+        d, h, et = ciclo_cerrado(hoy)
+        return d, h, f"ciclo {et}"
+    if periodo == "ciclo_actual":
+        d, h, et = ciclo_en_curso(hoy)
+        return d, min(h, hoy), f"ciclo en curso {et}"
     return hoy.replace(day=1), hoy, f"{_MESES[hoy.month - 1]} {hoy.year}"
 
 
@@ -1058,10 +1070,76 @@ def tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, de
     return resultado
 
 
+COLUMNAS_PAGO_CICLO = [
+    "Trabajador", "Local", "Faltantes (S/)", "A descontar (S/)", "Incentivo a pagar (S/)", "Estado",
+]
+
+
+def _estado_pago(items: int, conformes: int) -> str:
+    if not items:
+        return "✅ Sin diferencias"
+    if conformes >= items:
+        return "✍️ Conforme"
+    return f"⏳ {items - conformes} sin conformidad"
+
+
+def resumen_pago_ciclo(registros, config, encuestas, notas, ajustes, personal, hoy: date, ciclo: str = "cerrado",
+                       conformidades=None, locales=None) -> tuple[pd.DataFrame, dict]:
+    """La vista SIMPLE de la liquidacion: una fila por trabajador con lo que se le DESCUENTA (diferencias del ciclo
+    29 -> 28, para aplicarlo en el pago del dia 1) y lo que se le PAGA de incentivo (mes calendario del fin del ciclo,
+    aparte). ciclo: 'cerrado' (el ultimo ciclo ya cerrado) o 'en_curso' (hasta hoy, provisional).
+    Devuelve (tabla, info) con info = desde, hasta, etiqueta, cerrado, dias_para_corte, dia_pago, mes_incentivos
+    (desde, hasta), pendientes (diferencias sin autorizar), total_descuento y total_incentivo."""
+    if ciclo == "en_curso":
+        c_desde, c_hasta, etiqueta = ciclo_en_curso(hoy)
+    else:
+        c_desde, c_hasta, etiqueta = ciclo_cerrado(hoy)
+    cerrado = ciclo != "en_curso"
+    c_hasta = min(c_hasta, hoy)
+    mes_ini = c_hasta.replace(day=1)
+    mes_fin = min((mes_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1), hoy)
+    dia_pago = (c_hasta.replace(day=1) + timedelta(days=32)).replace(day=1)
+    info = {
+        "desde": c_desde, "hasta": c_hasta, "etiqueta": etiqueta, "cerrado": cerrado,
+        "dias_para_corte": 0 if cerrado else dias_para_corte(hoy), "dia_pago": dia_pago,
+        "mes_incentivos": (mes_ini, mes_fin), "pendientes": 0, "total_descuento": 0.0, "total_incentivo": 0.0,
+    }
+    vacio = pd.DataFrame(columns=COLUMNAS_PAGO_CICLO)
+    if registros is None or registros.empty:
+        return vacio, info
+    todos = sorted(registros["local"].unique())
+    locales = list(locales) if locales else todos
+    desc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, c_desde, c_hasta, locales,
+                             conformidades=conformidades)
+    inc = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, mes_ini, mes_fin, locales,
+                            conformidades=conformidades)
+    inc_por = inc.set_index("Persona")["Incentivo a pagar (S/)"].to_dict() if not inc.empty else {}
+    filas = []
+    for _, r in desc.iterrows():
+        filas.append({
+            "Trabajador": r["Persona"], "Local": r["Local"], "Faltantes (S/)": r["Faltantes (S/)"],
+            "A descontar (S/)": r["A descontar (S/)"], "Incentivo a pagar (S/)": float(inc_por.pop(r["Persona"], 0.0)),
+            "Estado": _estado_pago(int(r["Ítems"]), int(r["Conformes"])),
+        })
+    for persona, monto in inc_por.items():  # cobra incentivo pero no figura en el ciclo de descuentos
+        if monto:
+            filas.append({"Trabajador": persona, "Local": "", "Faltantes (S/)": 0.0, "A descontar (S/)": 0.0,
+                          "Incentivo a pagar (S/)": float(monto), "Estado": "✅ Sin diferencias"})
+    if not filas:
+        return vacio, info
+    tabla = pd.DataFrame(filas, columns=COLUMNAS_PAGO_CICLO).sort_values(
+        ["A descontar (S/)", "Incentivo a pagar (S/)"], ascending=False, kind="stable"
+    ).reset_index(drop=True)
+    info["pendientes"] = int(desc["Ítems"].sum()) if not desc.empty else 0
+    info["total_descuento"] = float(tabla["A descontar (S/)"].sum())
+    info["total_incentivo"] = float(tabla["Incentivo a pagar (S/)"].sum())
+    return tabla, info
+
+
 def reporte_liquidacion(registros, config, encuestas, notas, ajustes, personal, hoy: date,
                         periodo: str = "mes", filtro: str = "", conformidades=None) -> str:
     desde, hasta, etiqueta = rango_periodo(periodo, hoy)
-    final = periodo == "anterior"  # el mes ya cerrado: la liquidacion definitiva
+    final = periodo in PERIODOS_DEFINITIVOS  # el mes o ciclo ya cerrado: la liquidacion definitiva
     titulo = (
         f"🧾 <b>Liquidación {'FINAL ' if final else ''}por trabajador</b> — {etiqueta}\n({_dm(desde)} al {_dm(hasta)})"
     )
