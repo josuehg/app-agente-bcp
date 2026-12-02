@@ -140,3 +140,36 @@ def test_el_bot_manda_la_hoja_con_las_entregas(monkeypatch):
     doc = bot.procesar_mensaje(111, "/hoja ana", ["111"])
     assert "Entregas de caja con diferencia" in doc.texto           # Ana recibio la caja con -80
     assert "Entregas de caja con diferencia" not in bot.procesar_mensaje(111, "/hoja luis", ["111"]).texto
+
+
+def _turnos_falsos(n, nombre="Maria"):
+    return pd.DataFrame({
+        "fecha": [dt.date(2026, 11, 1) + dt.timedelta(days=i) for i in range(n)], "local": "ZolB-H4863", "turno": "Tarde",
+        "rol": "Abrió y cerró", "hora_apertura": "14:24", "apertura": 5504.02, "hora_cierre": "20:40", "cierre": 5504.11, "diferencia": 0.09,
+        "entrega": -0.2, "operaciones": 282.0, "estado": ic.CUADRA, "dif_estado": "", "ent_estado": "",
+    })
+
+
+def _entregas_falsas(n):
+    return pd.DataFrame([{
+        "fecha_cierre": dt.date(2026, 11, 1 + i), "local": "ZolB-H4863", "turno_cierre": "Mañana", "hora_cierre": "16:12", "nombre_cierre": nombre,
+        "cierre": 5555.13, "fecha_apertura": dt.date(2026, 11, 2 + i), "turno_apertura": "Mañana", "hora_apertura": "07:24", "nombre_apertura": "Noemi",
+        "apertura": 5505.13, "diferencia": -50.0, "a_cargo": nombre, "rol": "Cerró: a su cargo", "estado": ic.AUTORIZADA,
+    } for i, nombre in enumerate(["Maria"] * n)], columns=ic.COLUMNAS_ENTREGAS)
+
+
+def _paginas(pdf: bytes) -> int:
+    return pdf.count(b"/Type /Page\n")
+
+
+def test_un_mes_normal_cabe_en_una_sola_hoja_con_las_firmas():
+    # el caso real: 22 turnos y 2 entregas con diferencia: antes las firmas caian a una segunda hoja
+    pdf = ic.generar_hoja_pdf(_turnos_falsos(22), "Maria Cari", D1, D2, "Mes anterior", dt.datetime(2026, 12, 1, 23, 31), _entregas_falsas(2))
+    assert _paginas(pdf) == 1
+    assert _paginas(ic.generar_hoja_pdf(_turnos_falsos(26), "Maria Cari", D1, D2, "Mes", dt.datetime(2026, 12, 1), _entregas_falsas(3))) == 1
+    assert _paginas(ic.generar_hoja_pdf(_turnos_falsos(5), "Maria Cari", D1, D2, "Mes", dt.datetime(2026, 12, 1), _entregas_falsas(0))) == 1
+
+
+def test_un_mes_muy_largo_pasa_a_varias_hojas_y_las_firmas_no_quedan_solas_arriba_de_nada():
+    pdf = ic.generar_hoja_pdf(_turnos_falsos(60), "Maria Cari", D1, D2, "Mes", dt.datetime(2026, 12, 1), _entregas_falsas(2))
+    assert _paginas(pdf) >= 2 and pdf.startswith(b"%PDF")

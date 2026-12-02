@@ -218,6 +218,10 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
     pdf.set_auto_page_break(True, margin=14)
     pdf.add_page()
 
+    # Una sola hoja siempre que se pueda: con mas filas, filas y letra mas compactas
+    n_filas = (0 if tabla is None else len(tabla)) + (0 if entregas is None else len(entregas))
+    lh, fs = (4.6, 8) if n_filas <= 12 else ((4.0, 7.5) if n_filas <= 18 else (3.4, 7))
+
     pdf.set_font("Helvetica", "B", 17)
     pdf.set_text_color(*AZUL)
     pdf.cell(0, 8, _t("Hoja de control de caja"), new_x="LMARGIN", new_y="NEXT")
@@ -244,11 +248,11 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
         pdf.cell(0, 8, _t("No hay turnos de este cajero en el periodo."), new_x="LMARGIN", new_y="NEXT")
     else:
         pdf.set_text_color(0, 0, 0)
-        pdf.set_font("Helvetica", "", 8)
+        pdf.set_font("Helvetica", "", fs)
         with pdf.table(
             col_widths=(22, 30, 15, 38, 14, 24, 14, 24, 20, 22, 14, 28),
             text_align=("LEFT", "LEFT", "LEFT", "LEFT", "CENTER", "RIGHT", "CENTER", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "CENTER"),
-            headings_style=ENCABEZADO, line_height=4.6,
+            headings_style=ENCABEZADO, line_height=lh,
         ) as tabla_pdf:
             fila = tabla_pdf.row()
             for h in ("Día", "Local", "Turno", "Rol", "Aper.", "Apertura S/", "Cierre", "Cierre S/", "Dif. S/", "Entrega S/", "Ops.", "Estado"):
@@ -274,8 +278,8 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                 fila.cell(f"{int(r['operaciones']):,}" if pd.notna(r["operaciones"]) else "-")
                 fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=color_estado))
 
-        pdf.ln(3)
-        pdf.set_font("Helvetica", "B", 9)
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 8.5)
         pdf.set_text_color(0, 0, 0)
         resumen = (
             f"Días trabajados: {t['dias']}   ·   Turnos: {t['turnos']}   ·   Operaciones: {t['operaciones']:,}   ·   "
@@ -290,8 +294,8 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
     if tabla is not None and not tabla.empty or not entregas.empty:
         if pdf.will_page_break(30):
             pdf.add_page()
-        pdf.ln(4)
-        pdf.set_font("Helvetica", "B", 10)
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 9.5)
         pdf.set_text_color(*AZUL)
         pdf.cell(0, 6, _t("Entregas de caja con diferencia (del Cierre de un turno a la siguiente Apertura)"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
@@ -300,11 +304,11 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
             pdf.set_text_color(*VERDE)
             pdf.cell(0, 5, _t("Sin diferencias en las entregas de caja de este periodo."), new_x="LMARGIN", new_y="NEXT")
         else:
-            pdf.set_font("Helvetica", "", 8)
+            pdf.set_font("Helvetica", "", fs)
             with pdf.table(
                 col_widths=(20, 24, 50, 21, 50, 21, 18, 45, 24),
                 text_align=("LEFT", "LEFT", "LEFT", "RIGHT", "LEFT", "RIGHT", "RIGHT", "LEFT", "CENTER"),
-                headings_style=ENCABEZADO, line_height=4.6,
+                headings_style=ENCABEZADO, line_height=lh,
             ) as tabla_ent:
                 fila = tabla_ent.row()
                 for h in ("Día del cierre", "Local", "Cierre (turno, hora, quién)", "Cierre S/", "Siguiente apertura (día, hora, quién)",
@@ -323,13 +327,13 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                     fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
 
     # --- firmas (no se parten entre hojas)
-    if pdf.will_page_break(48):
+    if pdf.will_page_break(34):
         pdf.add_page()
-    pdf.ln(6)
+    pdf.ln(3)
     pdf.set_font("Helvetica", "", 8.5)
     pdf.set_text_color(*GRIS)
     pdf.multi_cell(0, 4.5, _t("Con mi firma confirmo que revisé este detalle de mis turnos del periodo indicado."), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(14)
+    pdf.ln(10)
     y = pdf.get_y()
     pdf.set_draw_color(0, 0, 0)
     pdf.set_text_color(0, 0, 0)
