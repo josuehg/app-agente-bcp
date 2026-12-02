@@ -42,7 +42,6 @@ from cuadre import (
     solicitudes_activas,
     texto_espera,
     totales_ticket,
-    MINUTOS_PARA_TOMAR,
     etiqueta_gravedad,
     etiqueta_tipo_incidencia,
     incidencias_abiertas,
@@ -122,7 +121,7 @@ AYUDA = (
     "   <code>/ranking semana</code>\n"
     "   <code>/ranking anterior colon</code>\n"
     "\n"
-    "🔔 Además te aviso solo: diferencias grandes, pedidos nuevos, fallas reportadas (y te recuerdo si nadie las atiende), "
+    "🔔 Además te aviso solo: diferencias grandes, pedidos y fallas nuevos (un solo aviso al crearse; si siguen sin cambiar de estado, te los recuerdo cada 24 h), "
     "turnos sin cerrar, el PDF de diferencias el día 29 de cada mes (ciclo 29 al 28 ya cerrado) "
     "y la liquidación de descuentos de todos los trabajadores el último día de cada mes, para el pago del día 1.\n"
     "✅ Si tu id de usuario está en la lista de autorizadores, las alertas de diferencias traen botones para <b>autorizar</b> o "
@@ -467,12 +466,11 @@ def reporte_incidencias(incidencias: pd.DataFrame, ahora, local_filtro: str = ""
 def texto_recordatorio_incidencia(i: dict) -> str:
     """Recordatorio del bot (HTML) para un caso de incidencias_por_avisar."""
     grav = etiqueta_gravedad(i["gravedad"]).split(" ")[0]
-    if i["motivo"] == "sin_tomar":
-        titulo = "⏰ <b>Nadie ha tomado este caso</b>"
-        espera = f"⏱ Se esperaba tomarlo en {texto_espera(MINUTOS_PARA_TOMAR.get(i['gravedad'], 120))}"
-    else:
-        titulo = "⏰ <b>Sigue sin resolverse</b>"
-        espera = ""
+    titulo = {
+        "sin_tomar": "⏰ <b>Nadie ha tomado este caso</b>",
+        "sin_confirmar": "⏰ <b>Resuelta: falta que el local confirme</b>",
+    }.get(i["motivo"], "⏰ <b>Sigue sin resolverse</b>")
+    espera = "🔁 Lleva 24 h o más sin cambiar de estado"
     lineas = [titulo, f"{grav} <b>{esc(i['local'])}</b>", etiqueta_tipo_incidencia(i["tipo"]), f"⚠️ {esc(i['gravedad'])}",
               f"🕒 Hace {texto_espera(i['minutos'])}"]
     if espera:
@@ -481,6 +479,21 @@ def texto_recordatorio_incidencia(i: dict) -> str:
         lineas.append(f"🎫 Ticket: {esc(i['ticket'])}")
     lineas.append("👉 Dashboard → 🛠️ Soporte")
     return "\n".join(lineas)
+
+
+def texto_recordatorio_solicitud(s: dict) -> str:
+    """Recordatorio del bot (HTML) para una solicitud de cuadre.solicitudes_por_avisar."""
+    pide_efectivo = s["tipo"] == "Falta efectivo"
+    estado = "Nadie la ha atendido" if s["estado"] == "Solicitada" else "Sigue en proceso, sin completarse"
+    return "\n".join([
+        f"⏰ <b>{estado}</b>" + ("  ⚡ URGENTE" if s["urgente"] else ""),
+        f"🔔 <b>{esc(s['local'])}</b> pide {'EFECTIVO' if pide_efectivo else 'SALDO'}",
+        f"💰 {soles(s['monto'])}",
+        f"👤 {esc(s['solicitado_por'])}",
+        f"🕒 Hace {texto_espera(s['minutos'])}",
+        "🔁 Lleva 24 h o más sin cambiar de estado",
+        "👉 Dashboard → 📨 Solicitudes",
+    ])
 
 
 # ---------------------------------------------------------------------

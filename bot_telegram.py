@@ -620,6 +620,7 @@ class Programador:
         self.proximo_intento_liquidacion = 0.0
         self.proximo_intento_final = 0.0
         self.proxima_revision_incidencias = 0.0
+        self.proxima_revision_solicitudes = 0.0
         self.proximo_intento_pdf = 0.0
         self.proxima_revision_notas = 0.0
 
@@ -643,6 +644,7 @@ class Programador:
         self._liquidacion_final(ahora)
         self._turnos(ahora)
         self._incidencias(ahora)
+        self._solicitudes(ahora)
         self._pdf_diferencias(ahora)
         self._notas_correo(ahora)
 
@@ -777,8 +779,8 @@ class Programador:
             log(f"notas del correo: {type(e).__name__}: {e}")
 
     def _incidencias(self, ahora) -> None:
-        """Recuerda las incidencias que nadie tomo a tiempo o que siguen sin resolverse (ver
-        cuadre.incidencias_por_avisar). El ultimo recordatorio queda anotado en la propia hoja."""
+        """Recuerda, cada 24 h, las incidencias que siguen sin cambiar de estado (ver cuadre.incidencias_por_avisar).
+        El ultimo recordatorio queda anotado en la propia hoja."""
         if time.time() < self.proxima_revision_incidencias:
             return
         self.proxima_revision_incidencias = time.time() + REVISION_INCIDENCIAS_CADA
@@ -789,6 +791,19 @@ class Programador:
                 log(f"recordatorio de incidencia: {i['local']} {i['tipo']} ({i['motivo']})")
         except Exception as e:
             log(f"revisión de incidencias: {type(e).__name__}: {e}")
+
+    def _solicitudes(self, ahora) -> None:
+        """Recuerda, cada 24 h, las solicitudes de efectivo o saldo que siguen sin cambiar de estado."""
+        if time.time() < self.proxima_revision_solicitudes:
+            return
+        self.proxima_revision_solicitudes = time.time() + REVISION_INCIDENCIAS_CADA
+        try:
+            for s in sh.solicitudes_por_avisar(_fresco(sh.get_solicitudes_df), ahora, silencio_incidencias()):
+                enviar_a_todos(self.token, rp.texto_recordatorio_solicitud(s))
+                sh.solicitud_avisada(s["id"])
+                log(f"recordatorio de solicitud: {s['local']} {s['tipo']}")
+        except Exception as e:
+            log(f"revisión de solicitudes: {type(e).__name__}: {e}")
 
 
 # ---------------------------------------------------------------------

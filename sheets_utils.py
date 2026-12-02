@@ -88,7 +88,7 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     GRAVEDADES_INCIDENCIA,
     ICONO_GRAVEDAD,
     MINUTOS_PARA_TOMAR,
-    MINUTOS_RECORDATORIO,
+    HORAS_RECORDATORIO,
     ESTADOS_INCIDENCIA_ABIERTOS,
     DIAS_REINCIDENCIA,
     SILENCIO_INCIDENCIAS,
@@ -100,6 +100,7 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     agregar_bitacora,
     lineas_bitacora,
     incidencias_por_avisar,
+    solicitudes_por_avisar,
     incidencia_repetida,
     incidencias_previas,
     reincidencias,
@@ -1742,6 +1743,7 @@ COLUMNAS_SOLICITUDES = [
     "cuenta_destino",  # solo "Falta efectivo": a que cuenta se deposito
     "ts_completado",  # cierre (completada o cancelada)
     "observaciones_admin",
+    "ultimo_aviso",  # ultimo recordatorio que mando el bot (cada 24 h sin cambiar de estado)
 ]
 
 
@@ -2049,8 +2051,8 @@ def get_solicitudes_df() -> pd.DataFrame:
     df = pd.DataFrame(registros, columns=COLUMNAS_SOLICITUDES)
     if df.empty:
         return df
-    df = _texto_seguro(df, {"timestamp", "ts_proceso", "ts_completado", "monto"})
-    for col in ("timestamp", "ts_proceso", "ts_completado"):
+    df = _texto_seguro(df, {"timestamp", "ts_proceso", "ts_completado", "ultimo_aviso", "monto"})
+    for col in ("timestamp", "ts_proceso", "ts_completado", "ultimo_aviso"):
         df[col] = pd.to_datetime(df[col], errors="coerce")
     df["monto"] = pd.to_numeric(df["monto"], errors="coerce").fillna(0)
     for col in ("local", "estado", "tipo"):
@@ -2078,6 +2080,17 @@ def _ahora_iso() -> str:
     return ahora_local().replace(tzinfo=None).isoformat(timespec="seconds")
 
 
+def avisar_cambios_de_estado() -> bool:
+    """False por defecto: de una solicitud o falla de soporte el bot avisa SOLO cuando se crea y, si no cambia de estado,
+    la recuerda cada 24 h. AVISAR_CAMBIOS_ESTADO=si manda ademas un aviso por cada cambio (tomada, resuelta, cancelada...)."""
+    return _secreto("avisar_cambios_estado", "AVISAR_CAMBIOS_ESTADO").strip().lower() in ("si", "sí", "1", "on", "true")
+
+
+def solicitud_avisada(id_solicitud: str) -> None:
+    """El bot ya mando el recordatorio: se anota para no repetirlo antes de 24 h."""
+    actualizar_solicitud(id_solicitud, ultimo_aviso=_ahora_iso())
+
+
 def solicitud_en_proceso(id_solicitud: str, personal_confianza: str) -> None:
     """Administracion verifico en camara el movimiento fisico."""
     actualizar_solicitud(
@@ -2100,6 +2113,8 @@ def solicitud_cancelada(id_solicitud: str, motivo: str = "", local: str = "", ti
     actualizar_solicitud(
         id_solicitud, estado="Cancelada", observaciones_admin=motivo.strip(), ts_completado=_ahora_iso()
     )
+    if not avisar_cambios_de_estado():
+        return False
     return notificar_telegram(
         f"✖ Solicitud cancelada: {local} · {tipo}"
         + (f" (por {por})" if por else "")
@@ -2215,7 +2230,7 @@ def _cambiar_incidencia(id_incidencia: str, quien: str, evento: str, aviso: str 
     campos["bitacora"] = agregar_bitacora(actual.get("bitacora", ""), ahora_local().replace(tzinfo=None), quien, evento)
     actualizar_incidencia(objetivo, **campos)
     actual.update(campos)
-    if aviso:
+    if aviso and avisar_cambios_de_estado():
         # replace y no format: el texto que escribe la gente puede traer llaves { }
         notificar_telegram_en_segundo_plano(aviso.replace("{local}", str(actual["local"])).replace("{tipo}", str(actual["tipo"])))
     return actual

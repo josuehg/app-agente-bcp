@@ -697,51 +697,82 @@ def test_bitacora_una_linea_por_evento_y_en_una_sola_linea():
     assert agregar_bitacora(float("nan"), pd.Timestamp("2026-10-18 09:05"), "", "x") == "18/10 09:05 · Sistema · x"
 
 
-def test_recordatorio_sin_tomar_segun_la_gravedad_y_se_repite():
+def test_recordatorio_de_incidencia_solo_a_las_24_h_sin_cambiar_de_estado_y_se_repite_cada_24_h():
     from cuadre import incidencias_por_avisar
 
-    df = _incidencias({"id": "a"})  # No puedo operar: 15 min para tomarla, recordatorio cada 30
-    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 09:14"), None) == []       # aun hay tiempo
-    r = incidencias_por_avisar(df, pd.Timestamp("2026-10-18 09:15"), None)
-    assert [x["motivo"] for x in r] == ["sin_tomar"] and r[0]["minutos"] == 15
-    # ya se recordo a las 9:16: el siguiente toca 30 min despues
-    df2 = _incidencias({"id": "a", "ultimo_aviso": pd.Timestamp("2026-10-18 09:16")})
-    assert incidencias_por_avisar(df2, pd.Timestamp("2026-10-18 09:45"), None) == []
-    assert len(incidencias_por_avisar(df2, pd.Timestamp("2026-10-18 09:46"), None)) == 1
-    # tiempos de las otras gravedades
-    lim = _incidencias({"id": "b", "gravedad": "Opero con limitaciones"})
-    assert incidencias_por_avisar(lim, pd.Timestamp("2026-10-18 10:59"), None) == []
-    assert len(incidencias_por_avisar(lim, pd.Timestamp("2026-10-18 11:00"), None)) == 1
-    prev = _incidencias({"id": "c", "gravedad": "Preventivo"})
-    assert incidencias_por_avisar(prev, pd.Timestamp("2026-10-19 08:59"), None) == []
-    assert len(incidencias_por_avisar(prev, pd.Timestamp("2026-10-19 09:00"), None)) == 1
+    df = _incidencias({"id": "a"})  # reportada a las 9:00 del 18/10: la gravedad ya no cambia los tiempos
+    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 09:15"), None) == []        # ni a los 15 min...
+    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-19 08:59"), None) == []        # ...ni casi 24 h despues
+    r = incidencias_por_avisar(df, pd.Timestamp("2026-10-19 09:00"), None)
+    assert [x["motivo"] for x in r] == ["sin_tomar"] and r[0]["minutos"] == 24 * 60
+    # ya se recordo a las 9:05 del dia 19: el siguiente toca 24 h despues
+    df2 = _incidencias({"id": "a", "ultimo_aviso": pd.Timestamp("2026-10-19 09:05")})
+    assert incidencias_por_avisar(df2, pd.Timestamp("2026-10-20 09:04"), None) == []
+    assert len(incidencias_por_avisar(df2, pd.Timestamp("2026-10-20 09:05"), None)) == 1
+    for grav in ("Opero con limitaciones", "Preventivo"):   # todas las gravedades igual
+        d = _incidencias({"id": "b", "gravedad": grav})
+        assert incidencias_por_avisar(d, pd.Timestamp("2026-10-19 08:59"), None) == []
+        assert len(incidencias_por_avisar(d, pd.Timestamp("2026-10-19 09:00"), None)) == 1
 
 
-def test_recordatorio_en_gestion_cuenta_desde_que_se_tomo_o_desde_el_ultimo_aviso():
+def test_recordatorio_cuenta_desde_el_ultimo_cambio_de_estado_o_el_ultimo_aviso():
     from cuadre import incidencias_por_avisar
 
+    # tomada a las 9:10 del 18: las 24 h corren desde que se tomo, no desde que se reporto
     df = _incidencias({"id": "a", "estado": "En gestión", "ts_gestion": pd.Timestamp("2026-10-18 09:10"), "ticket_bcp": "T-55"})
-    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 09:39"), None) == []
-    r = incidencias_por_avisar(df, pd.Timestamp("2026-10-18 09:40"), None)
+    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-19 09:09"), None) == []
+    r = incidencias_por_avisar(df, pd.Timestamp("2026-10-19 09:10"), None)
     assert r[0]["motivo"] == "sin_resolver" and r[0]["ticket"] == "T-55"
     df2 = _incidencias({"id": "a", "estado": "En gestión", "ts_gestion": pd.Timestamp("2026-10-18 09:10"),
-                        "ultimo_aviso": pd.Timestamp("2026-10-18 09:41")})
-    assert incidencias_por_avisar(df2, pd.Timestamp("2026-10-18 10:10"), None) == []
-    assert len(incidencias_por_avisar(df2, pd.Timestamp("2026-10-18 10:11"), None)) == 1
-    # resueltas, confirmadas y canceladas no se recuerdan
-    cerradas = _incidencias({"id": "x", "estado": "Resuelta"}, {"id": "y", "estado": "Confirmada"}, {"id": "z", "estado": "Cancelada"})
-    assert incidencias_por_avisar(cerradas, pd.Timestamp("2026-10-20 09:00"), None) == []
+                        "ultimo_aviso": pd.Timestamp("2026-10-19 09:41")})
+    assert incidencias_por_avisar(df2, pd.Timestamp("2026-10-20 09:40"), None) == []
+    assert len(incidencias_por_avisar(df2, pd.Timestamp("2026-10-20 09:41"), None)) == 1
+    # resuelta y sin confirmar tambien se recuerda, contando desde que se resolvio; confirmadas y canceladas no
+    res = _incidencias({"id": "x", "estado": "Resuelta", "ts_resuelto": pd.Timestamp("2026-10-18 12:00")})
+    assert incidencias_por_avisar(res, pd.Timestamp("2026-10-19 11:59"), None) == []
+    assert incidencias_por_avisar(res, pd.Timestamp("2026-10-19 12:00"), None)[0]["motivo"] == "sin_confirmar"
+    cerradas = _incidencias({"id": "y", "estado": "Confirmada"}, {"id": "z", "estado": "Cancelada"})
+    assert incidencias_por_avisar(cerradas, pd.Timestamp("2026-10-30 09:00"), None) == []
 
 
 def test_recordatorios_en_silencio_de_noche_y_vuelven_al_amanecer():
     from cuadre import SILENCIO_INCIDENCIAS, incidencias_por_avisar
 
-    df = _incidencias({"id": "a", "timestamp": pd.Timestamp("2026-10-18 21:00")})
+    df = _incidencias({"id": "a", "timestamp": pd.Timestamp("2026-10-17 21:00")})            # le toca el 18 a las 21:00
+    assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 20:59"), SILENCIO_INCIDENCIAS) == []
     assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 21:30"), SILENCIO_INCIDENCIAS)   # 21:30: todavia suena
     assert incidencias_por_avisar(df, pd.Timestamp("2026-10-18 22:30"), SILENCIO_INCIDENCIAS) == []
     assert incidencias_por_avisar(df, pd.Timestamp("2026-10-19 03:00"), SILENCIO_INCIDENCIAS) == []
     assert len(incidencias_por_avisar(df, pd.Timestamp("2026-10-19 07:00"), SILENCIO_INCIDENCIAS)) == 1
     assert len(incidencias_por_avisar(df, pd.Timestamp("2026-10-19 03:00"), None)) == 1          # sin silencio, siempre
+
+
+def _solicitudes_df(*filas):
+    base = {
+        "id": "", "timestamp": pd.Timestamp("2026-10-18 09:00"), "local": "Colon", "tipo": "Falta efectivo", "monto": 500.0,
+        "urgente": "", "solicitado_por": "Ana", "nota": "", "estado": "Solicitada", "personal_confianza": "",
+        "ts_proceso": pd.NaT, "referencia": "", "cuenta_destino": "", "ts_completado": pd.NaT, "observaciones_admin": "",
+        "ultimo_aviso": pd.NaT,
+    }
+    return pd.DataFrame([{**base, **f} for f in filas])
+
+
+def test_recordatorio_de_solicitudes_cada_24_h_sin_cambiar_de_estado():
+    from cuadre import solicitudes_por_avisar
+
+    df = _solicitudes_df({"id": "s1"}, {"id": "s2", "estado": "En proceso", "ts_proceso": pd.Timestamp("2026-10-18 20:00")},
+                         {"id": "s3", "estado": "Completada"}, {"id": "s4", "estado": "Cancelada"})
+    assert solicitudes_por_avisar(df, pd.Timestamp("2026-10-19 08:59"), None) == []
+    r = solicitudes_por_avisar(df, pd.Timestamp("2026-10-19 09:00"), None)
+    assert [x["id"] for x in r] == ["s1"] and r[0]["monto"] == 500.0 and r[0]["estado"] == "Solicitada"
+    r2 = solicitudes_por_avisar(df, pd.Timestamp("2026-10-19 20:00"), None)             # la que esta en proceso cuenta desde la camara
+    assert sorted(x["id"] for x in r2) == ["s1", "s2"]
+    df3 = _solicitudes_df({"id": "s1", "ultimo_aviso": pd.Timestamp("2026-10-19 09:05")})
+    assert solicitudes_por_avisar(df3, pd.Timestamp("2026-10-20 09:04"), None) == []
+    assert len(solicitudes_por_avisar(df3, pd.Timestamp("2026-10-20 09:05"), None)) == 1
+    from cuadre import SILENCIO_INCIDENCIAS
+    assert solicitudes_por_avisar(df, pd.Timestamp("2026-10-19 23:00"), SILENCIO_INCIDENCIAS) == []   # de noche, no
+    assert solicitudes_por_avisar(pd.DataFrame(), pd.Timestamp("2026-10-19 09:00"), None) == []
 
 
 def test_incidencia_repetida_solo_frena_el_doble_clic():
@@ -788,7 +819,7 @@ def test_texto_alerta_incidencia_un_dato_por_linea():
         "👤 Ana",
         "📝 sin internet desde las 9",
         "📌 Es la 3.ª vez en 30 días que Colon reporta «Internet».",
-        "⏱ Hay que tomarlo en 15 min.",
+        "⏱ Si nadie cambia su estado, te lo recuerdo en 24 h.",
         "Atiéndelo en Dashboard → 🛠️ Soporte.",
         "https://x.app/Dashboard",
     ]

@@ -769,14 +769,27 @@ def test_incidencias_abiertas_en_el_bot_y_vacio():
 def test_recordatorio_del_bot_dice_que_nadie_la_tomo_o_que_sigue_sin_resolverse():
     from cuadre import incidencias_por_avisar
 
-    sin_tomar = incidencias_por_avisar(_incid({"id": "a"}), pd.Timestamp("2026-10-18 09:20"), None)[0]
+    sin_tomar = incidencias_por_avisar(_incid({"id": "a"}), pd.Timestamp("2026-10-19 09:20"), None)[0]
     txt = rp.texto_recordatorio_incidencia(sin_tomar)
-    assert "Nadie ha tomado este caso" in txt and "Hace 20 min" in txt and "Se esperaba tomarlo en 15 min" in txt
+    assert "Nadie ha tomado este caso" in txt and "Hace 1 d 0 h" in txt and "24 h o más sin cambiar de estado" in txt
     en_gestion = incidencias_por_avisar(
         _incid({"id": "b", "estado": "En gestión", "ts_gestion": pd.Timestamp("2026-10-18 09:05"), "ticket_bcp": "T-1"}),
-        pd.Timestamp("2026-10-18 09:40"), None)[0]
+        pd.Timestamp("2026-10-19 09:40"), None)[0]
     txt = rp.texto_recordatorio_incidencia(en_gestion)
     assert "Sigue sin resolverse" in txt and "🎫 Ticket: T-1" in txt and "Se esperaba" not in txt
+    resuelta = incidencias_por_avisar(
+        _incid({"id": "c", "estado": "Resuelta", "ts_resuelto": pd.Timestamp("2026-10-18 10:00")}), pd.Timestamp("2026-10-19 10:00"), None)[0]
+    assert "falta que el local confirme" in rp.texto_recordatorio_incidencia(resuelta)
+
+
+def test_recordatorio_de_solicitud_del_bot():
+    from cuadre import solicitudes_por_avisar
+    from tests.test_cuadre import _solicitudes_df
+
+    s = solicitudes_por_avisar(_solicitudes_df({"id": "s1", "urgente": "Sí"}), pd.Timestamp("2026-10-19 09:30"), None)[0]
+    txt = rp.texto_recordatorio_solicitud(s)
+    assert "Nadie la ha atendido" in txt and "URGENTE" in txt and "<b>Colon</b> pide EFECTIVO" in txt and "S/ 500.00" in txt
+    assert "24 h o más sin cambiar de estado" in txt and "Dashboard → 📨 Solicitudes" in txt
 
 
 def test_resumen_diario_incluye_las_incidencias_abiertas_si_se_le_pasan():

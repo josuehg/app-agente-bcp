@@ -169,3 +169,42 @@ def test_el_resumen_del_dia_ya_no_sale_solo_salvo_que_se_prenda_la_hora(monkeypa
     assert llamadas == ["resumen"]
     # y a pedido siempre funciona
     assert bot.COMANDOS_MENU and "resumen" in [c for c, _ in bot.COMANDOS_MENU]
+
+
+# ---------------------------------------------------------------------
+# Solicitudes y soporte: aviso al crearse y recordatorio cada 24 h sin cambiar de estado
+# ---------------------------------------------------------------------
+def test_los_cambios_de_estado_no_avisan_por_telegram_salvo_que_se_prenda(monkeypatch):
+    import sheets_utils as sh
+
+    enviados = []
+    monkeypatch.setattr(sh, "notificar_telegram_en_segundo_plano", lambda t: enviados.append(t))
+    monkeypatch.setattr(sh, "notificar_telegram", lambda t: enviados.append(t) or True)
+    monkeypatch.setattr(sh, "actualizar_solicitud", lambda *a, **k: None)
+    monkeypatch.delenv("AVISAR_CAMBIOS_ESTADO", raising=False)
+    assert sh.avisar_cambios_de_estado() is False
+    assert sh.solicitud_cancelada("s1", "ya no", local="Colon", tipo="Falta efectivo") is False and enviados == []
+    monkeypatch.setenv("AVISAR_CAMBIOS_ESTADO", "si")
+    assert sh.avisar_cambios_de_estado() is True
+    assert sh.solicitud_cancelada("s1", "ya no", local="Colon", tipo="Falta efectivo") is True and len(enviados) == 1
+
+
+def test_el_bot_recuerda_incidencias_y_solicitudes_a_las_24_h_y_anota_el_aviso(monkeypatch):
+    from tests.test_cuadre import _incidencias, _solicitudes_df
+    import bot_telegram as bot
+
+    prog, _, _ = _prog(monkeypatch)
+    enviados, anotados = [], []
+    monkeypatch.setattr(bot, "enviar_a_todos", lambda token, texto: enviados.append(texto))
+    monkeypatch.setattr(bot.sh, "incidencia_avisada", lambda i: anotados.append(("inc", i)))
+    monkeypatch.setattr(bot.sh, "solicitud_avisada", lambda i: anotados.append(("sol", i)))
+    monkeypatch.setattr(bot, "_fresco", lambda lector: _incidencias({"id": "i1"}) if lector == bot.sh.get_incidencias_df else _solicitudes_df({"id": "s1"}))
+    monkeypatch.setenv("INCIDENCIAS_SILENCIO", "off")
+    prog._incidencias(dt.datetime(2026, 10, 18, 20, 0))
+    prog._solicitudes(dt.datetime(2026, 10, 18, 20, 0))
+    assert enviados == [] and anotados == []                       # el mismo dia: nada (el primer aviso salio al crearse)
+    prog.proxima_revision_incidencias = prog.proxima_revision_solicitudes = 0.0
+    prog._incidencias(dt.datetime(2026, 10, 19, 9, 0))
+    prog._solicitudes(dt.datetime(2026, 10, 19, 9, 0))
+    assert anotados == [("inc", "i1"), ("sol", "s1")]
+    assert "Nadie ha tomado este caso" in enviados[0] and "Nadie la ha atendido" in enviados[1]

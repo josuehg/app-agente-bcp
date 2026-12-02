@@ -1250,9 +1250,9 @@ FRASE_GRAVEDAD = {
     "Opero con limitaciones": "opera con limitaciones",
     "Preventivo": "reporte preventivo",
 }
-# Minutos que pueden pasar sin que alguien tome el caso, y cada cuanto se recuerda (mientras siga abierto).
+# Minutos que se dan para tomar el caso (el Dashboard marca los vencidos) y cada cuantas horas recuerda el bot.
 MINUTOS_PARA_TOMAR = {"No puedo operar": 15, "Opero con limitaciones": 120, "Preventivo": 24 * 60}
-MINUTOS_RECORDATORIO = {"No puedo operar": 30, "Opero con limitaciones": 240, "Preventivo": 24 * 60}
+HORAS_RECORDATORIO = 24  # el bot solo recuerda un caso o solicitud que lleva tanto SIN cambiar de estado
 ESTADOS_INCIDENCIA_ABIERTOS = ("Reportada", "En gestión", "Resuelta")
 DIAS_REINCIDENCIA = 30
 SILENCIO_INCIDENCIAS = (22 * 60, 7 * 60)  # de noche no se mandan recordatorios (minutos desde medianoche)
@@ -1352,40 +1352,68 @@ def _en_silencio(ahora, silencio) -> bool:
 
 
 def incidencias_por_avisar(df: pd.DataFrame, ahora, silencio=SILENCIO_INCIDENCIAS) -> list[dict]:
-    """Casos a los que el bot debe recordar ahora. Dos motivos:
-      - 'sin_tomar': sigue 'Reportada' pasado el tiempo que se da para tomarla (segun la gravedad),
-      - 'sin_resolver': esta 'En gestión' y ya paso el intervalo de recordatorio.
-    Despues del primer recordatorio se repite cada MINUTOS_RECORDATORIO[gravedad], hasta que el caso cambie.
-    De noche (`silencio`) no se manda nada: al amanecer sale el recordatorio pendiente."""
+    """Casos a los que el bot debe recordar ahora: los que llevan HORAS_RECORDATORIO (24 h) SIN cambiar de estado.
+      - 'sin_tomar': sigue 'Reportada',
+      - 'sin_resolver': esta 'En gestión',
+      - 'sin_confirmar': esta 'Resuelta' y el local no confirmo.
+    El aviso de cuando se reporta sale aparte (al guardar); el cambio de estado no avisa. El reloj parte del ultimo cambio
+    de estado o del ultimo recordatorio, lo que sea mas reciente. De noche (`silencio`) no se manda nada: al amanecer
+    sale el recordatorio pendiente."""
     if df is None or df.empty or _en_silencio(ahora, silencio):
         return []
     ahora = pd.Timestamp(ahora)
+    cada = pd.Timedelta(hours=HORAS_RECORDATORIO)
     salida = []
-    for _, i in df[df["estado"].isin(("Reportada", "En gestión"))].iterrows():
-        grav = str(i["gravedad"])
-        tomar = pd.Timedelta(minutes=MINUTOS_PARA_TOMAR.get(grav, 120))
-        cada = pd.Timedelta(minutes=MINUTOS_RECORDATORIO.get(grav, 240))
+    for _, i in df[df["estado"].isin(("Reportada", "En gestión", "Resuelta"))].iterrows():
         inicio = pd.to_datetime(i["timestamp"], errors="coerce")
         if pd.isna(inicio):
             continue
-        ultimo = pd.to_datetime(i.get("ultimo_aviso"), errors="coerce")
         if i["estado"] == "Reportada":
-            primero = inicio + tomar
-            proximo = primero if (pd.isna(ultimo) or ultimo < primero) else ultimo + cada
-            motivo = "sin_tomar"
+            ref, motivo = inicio, "sin_tomar"
+        elif i["estado"] == "En gestión":
+            ref, motivo = pd.to_datetime(i.get("ts_gestion"), errors="coerce"), "sin_resolver"
         else:
-            ref = pd.to_datetime(i.get("ts_gestion"), errors="coerce")
-            ref = inicio if pd.isna(ref) else ref
-            if pd.notna(ultimo) and ultimo > ref:
-                ref = ultimo
-            proximo = ref + cada
-            motivo = "sin_resolver"
-        if ahora >= proximo:
+            ref, motivo = pd.to_datetime(i.get("ts_resuelto"), errors="coerce"), "sin_confirmar"
+        ref = inicio if pd.isna(ref) else ref
+        ultimo = pd.to_datetime(i.get("ultimo_aviso"), errors="coerce")
+        if pd.notna(ultimo) and ultimo > ref:
+            ref = ultimo
+        if ahora >= ref + cada:
             salida.append(
                 {
-                    "id": str(i["id"]), "local": str(i["local"]), "tipo": str(i["tipo"]), "gravedad": grav,
+                    "id": str(i["id"]), "local": str(i["local"]), "tipo": str(i["tipo"]), "gravedad": str(i["gravedad"]),
                     "estado": str(i["estado"]), "motivo": motivo, "ticket": str(i.get("ticket_bcp", "") or "").strip(),
                     "minutos": (ahora - inicio).total_seconds() / 60.0,
+                }
+            )
+    return salida
+
+
+def solicitudes_por_avisar(df: pd.DataFrame, ahora, silencio=SILENCIO_INCIDENCIAS) -> list[dict]:
+    """Solicitudes de efectivo o saldo que llevan HORAS_RECORDATORIO (24 h) sin cambiar de estado ('Solicitada' o
+    'En proceso'). El reloj parte de la solicitud, de cuando se verifico en camara o del ultimo recordatorio, lo mas reciente."""
+    if df is None or df.empty or _en_silencio(ahora, silencio):
+        return []
+    ahora = pd.Timestamp(ahora)
+    cada = pd.Timedelta(hours=HORAS_RECORDATORIO)
+    salida = []
+    for _, s in df[df["estado"].isin(ESTADOS_SOLICITUD_ACTIVOS)].iterrows():
+        inicio = pd.to_datetime(s["timestamp"], errors="coerce")
+        if pd.isna(inicio):
+            continue
+        ref = inicio
+        if s["estado"] == "En proceso":
+            proceso = pd.to_datetime(s.get("ts_proceso"), errors="coerce")
+            ref = proceso if pd.notna(proceso) else inicio
+        ultimo = pd.to_datetime(s.get("ultimo_aviso"), errors="coerce")
+        if pd.notna(ultimo) and ultimo > ref:
+            ref = ultimo
+        if ahora >= ref + cada:
+            salida.append(
+                {
+                    "id": str(s["id"]), "local": str(s["local"]), "tipo": str(s["tipo"]), "estado": str(s["estado"]),
+                    "monto": float(s.get("monto", 0) or 0), "urgente": str(s.get("urgente", "")).strip() == "Sí",
+                    "solicitado_por": str(s.get("solicitado_por", "")), "minutos": (ahora - inicio).total_seconds() / 60.0,
                 }
             )
     return salida
@@ -1448,7 +1476,7 @@ def texto_alerta_incidencia(d: dict, previas: int = 0, enlace: str = "") -> str:
         lineas.append(f"📝 {str(d['descripcion']).strip()}")
     if previas:
         lineas.append(f"📌 Es la {previas + 1}.ª vez en {DIAS_REINCIDENCIA} días que {d['local']} reporta «{d['tipo']}».")
-    lineas.append(f"⏱ Hay que tomarlo en {texto_espera(MINUTOS_PARA_TOMAR.get(grav, 120))}.")
+    lineas.append(f"⏱ Si nadie cambia su estado, te lo recuerdo en {HORAS_RECORDATORIO} h.")
     lineas.append("Atiéndelo en Dashboard → 🛠️ Soporte." + (f"\n{enlace}" if enlace else ""))
     return "\n".join(lineas)
 
