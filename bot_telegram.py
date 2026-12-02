@@ -504,9 +504,9 @@ def enviar_a_todos(token: str, texto: str) -> None:
 
 
 def hora_resumen() -> int | None:
-    """Minutos desde medianoche a los que se manda el resumen (RESUMEN_DIARIO_HORA, 'HH:MM';
-    'off' lo apaga). Por defecto 22:00."""
-    valor = (sh._secreto("resumen_diario_hora", "RESUMEN_DIARIO_HORA") or "22:00").strip().lower()
+    """Minutos desde medianoche a los que se manda SOLO el resumen del dia (RESUMEN_DIARIO_HORA, 'HH:MM', por ejemplo
+    '22:00'). Por defecto NO se manda solo: sale cuando alguien escribe /resumen."""
+    valor = (sh._secreto("resumen_diario_hora", "RESUMEN_DIARIO_HORA") or "off").strip().lower()
     if valor in ("off", "no", "0", "apagado"):
         return None
     try:

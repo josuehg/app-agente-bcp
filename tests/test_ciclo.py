@@ -151,3 +151,21 @@ def test_la_segunda_liquidacion_del_dia_3_ya_no_sale_sola_y_si_se_prende_es_la_d
     monkeypatch.setattr(bot, "_fresco", lambda *l: tr._registros())
     prog._liquidacion_final(dt.datetime(2026, 10, 3, 12, 0))      # el ciclo cerrado (29 ago - 28 sep) no tiene datos de prueba
     assert pedidos == []
+
+
+def test_el_resumen_del_dia_ya_no_sale_solo_salvo_que_se_prenda_la_hora(monkeypatch):
+    prog, _, _ = _prog(monkeypatch)
+    import bot_telegram as bot
+
+    monkeypatch.delenv("RESUMEN_DIARIO_HORA", raising=False)
+    llamadas = []
+    monkeypatch.setattr(bot, "generar_respuesta", lambda c, a: llamadas.append(c) or "texto")
+    assert bot.hora_resumen() is None
+    prog._resumen(dt.datetime(2026, 12, 1, 23, 0))
+    assert llamadas == []                                   # a las 22:00 y despues: no manda nada
+    monkeypatch.setenv("RESUMEN_DIARIO_HORA", "22:00")      # quien lo quiera de vuelta pone la hora
+    assert bot.hora_resumen() == 22 * 60
+    prog._resumen(dt.datetime(2026, 12, 1, 22, 0))
+    assert llamadas == ["resumen"]
+    # y a pedido siempre funciona
+    assert bot.COMANDOS_MENU and "resumen" in [c for c, _ in bot.COMANDOS_MENU]
