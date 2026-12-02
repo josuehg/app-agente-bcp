@@ -115,6 +115,15 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     validar_recepcion,
     pista_diferencia,
     texto_ventana,
+    HORAS_PLAZO_CONFORMIDAD,
+    SITUACION_PENDIENTE,
+    SITUACION_VENCIDA,
+    SITUACION_RESPONDIDA,
+    COLUMNAS_PENDIENTE,
+    pendientes_de_conformidad,
+    marcar_autorizados,
+    solicitudes_en_ventana,
+    patrones_en_items,
 )
 
 # Los "scopes" son los permisos que le pedimos a Google. Sin el permiso
@@ -2284,3 +2293,18 @@ def limpiar_datos() -> None:
                 funcion.clear()
             except Exception:
                 pass
+
+
+def conformidades_pendientes(df: pd.DataFrame, local: str, persona: str) -> pd.DataFrame:
+    """Las diferencias que se le cargan a `persona` en los ultimos 60 dias y su situacion (pendiente / vencida / respondida).
+    Usa lo ya recordado (registros, ajustes y conformidades): casi no gasta lecturas de Google."""
+    vacio = pd.DataFrame(columns=COLUMNAS_PENDIENTE)
+    if df is None or df.empty or not str(persona or "").strip():
+        return vacio
+    propios = df[(df["local"] == local) & (df["fecha"] >= (pd.Timestamp(hoy_local()) - pd.Timedelta(days=60)).date())]
+    if propios.empty:
+        return vacio
+    cortes, saltos = marcar_autorizados(
+        calcular_cortes_cache(propios, ["local", "fecha", "turno"]), calcular_saltos_cache(propios), get_ajustes_df()
+    )
+    return pendientes_de_conformidad(cortes, saltos, persona, get_conformidades_df(), ahora_local().replace(tzinfo=None))

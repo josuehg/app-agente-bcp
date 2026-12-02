@@ -1619,3 +1619,125 @@ def _fila_de(registros: pd.DataFrame, id_):
         return None
     sub = registros[registros["id"].astype(str) == str(id_)]
     return None if sub.empty else sub.iloc[-1]
+
+
+# ---------------------------------------------------------------------
+# Conformidad hecha por el PROPIO trabajador, con plazo de 48 horas.
+#
+# A cada persona se le cargan las diferencias rojas (sin autorizar) de sus cortes (a quien abrio) y de sus entregas (a quien
+# cerro). Desde que se detectan tiene HORAS_PLAZO_CONFORMIDAD horas para decir si esta conforme o no (con un comentario si no);
+# pasado el plazo se considera NOTIFICADO (queda constancia de que se le aviso y no respondio). La respuesta se guarda en la hoja
+# Conformidades, igual que las que registra administracion.
+# ---------------------------------------------------------------------
+HORAS_PLAZO_CONFORMIDAD = 48
+COLUMNAS_PENDIENTE = [
+    "tipo", "id_cierre", "fecha", "local", "detalle", "diferencia", "anotado", "momento", "plazo_hasta",
+    "conformidad", "fecha_conformidad", "situacion",
+]
+SITUACION_PENDIENTE, SITUACION_VENCIDA, SITUACION_RESPONDIDA = "pendiente", "vencida", "respondida"
+
+
+def pendientes_de_conformidad(cortes, saltos, persona, conformidades, ahora) -> pd.DataFrame:
+    """Las diferencias rojas SIN autorizar que se le cargan a `persona`, cada una con lo que se anoto, cuando se detecto, su plazo y
+    su situacion: 'pendiente' (dentro de las 48 h), 'vencida' (paso el plazo sin respuesta) o 'respondida'. `cortes` y `saltos` deben
+    venir de marcar_autorizados(). Mas recientes primero."""
+    clave = str(persona or "").strip().lower()
+    if not clave:
+        return pd.DataFrame(columns=COLUMNAS_PENDIENTE)
+    filas = []
+    if cortes is not None and not cortes.empty:
+        for _, c in cortes.iterrows():
+            if str(c.get("nombre", "")).strip().lower() != clave or pd.isna(c["diferencia"]):
+                continue
+            if abs(float(c["diferencia"])) <= UMBRAL_VERDE or bool(c.get("_autorizado", False)):
+                continue
+            filas.append({
+                "tipo": "Corte", "id_cierre": str(c.get("id_cierre", "") or ""), "fecha": c["fecha"], "local": c["local"],
+                "detalle": f"{c['turno']} · corte {c['corte']} ({c['hora_apertura']}–{c['hora_cierre']})",
+                "diferencia": float(c["diferencia"]), "anotado": _una_linea(c.get("observaciones", "")),
+                "momento": _momento(c["fecha"], c.get("hora_cierre")),
+            })
+    if saltos is not None and not saltos.empty:
+        for _, s in saltos.iterrows():
+            if str(s.get("nombre_cierre", "")).strip().lower() != clave or pd.isna(s["diferencia"]):
+                continue
+            if abs(float(s["diferencia"])) <= UMBRAL_VERDE or bool(s.get("_autorizado", False)):
+                continue
+            filas.append({
+                "tipo": "Entrega de caja", "id_cierre": str(s.get("id_cierre", "") or ""), "fecha": s["fecha_cierre"],
+                "local": s["local"],
+                "detalle": (f"cierre {s['turno_cierre']} {s['hora_cierre']} → apertura {_dia(s['fecha_apertura'])} "
+                            f"{s['hora_apertura']} ({s['nombre_apertura'] or '—'})"),
+                "diferencia": float(s["diferencia"]), "anotado": _una_linea(s.get("recepcion", "")),
+                "momento": _momento(s["fecha_apertura"], s.get("hora_apertura")),
+            })
+    if not filas:
+        return pd.DataFrame(columns=COLUMNAS_PENDIENTE)
+    salida = pd.DataFrame(filas)
+    salida = con_conformidad(salida.assign(persona=persona), conformidades)[
+        ["tipo", "id_cierre", "fecha", "local", "detalle", "diferencia", "anotado", "momento", "conformidad", "fecha_conformidad"]
+    ]
+    salida["plazo_hasta"] = salida["momento"] + pd.Timedelta(hours=HORAS_PLAZO_CONFORMIDAD)
+    ahora = pd.Timestamp(ahora)
+    salida["situacion"] = [
+        SITUACION_RESPONDIDA if conf in ("Aceptó", "No aceptó")
+        else (SITUACION_VENCIDA if ahora >= plazo else SITUACION_PENDIENTE)
+        for conf, plazo in zip(salida["conformidad"], salida["plazo_hasta"])
+    ]
+    return salida.sort_values("momento", ascending=False, kind="stable").reset_index(drop=True)[COLUMNAS_PENDIENTE]
+
+
+# ---------------------------------------------------------------------
+# Cruce con las SOLICITUDES de efectivo o saldo (pista al justificar una diferencia)
+# ---------------------------------------------------------------------
+def solicitudes_en_ventana(solicitudes, local: str, desde, hasta, diferencia=None) -> list[str]:
+    """Los pedidos de efectivo o saldo de ese local que se verificaron en camara ('En proceso') o se completaron dentro del tramo de
+    tiempo de la diferencia: una pista de por que no cuadra (por ejemplo, el efectivo salio de la caja y la transferencia aun no se
+    hizo). Si el monto coincide con la diferencia, lo dice. Lista vacia si no hubo ninguno."""
+    if solicitudes is None or solicitudes.empty:
+        return []
+    d, h = pd.to_datetime(desde, errors="coerce"), pd.to_datetime(hasta, errors="coerce")
+    if pd.isna(d) or pd.isna(h):
+        return []
+    salida = []
+    for _, s in solicitudes[solicitudes["local"] == local].iterrows():
+        estado = str(s.get("estado", "")).strip()
+        if estado not in ("En proceso", "Completada"):
+            continue
+        momento = pd.to_datetime(s.get("ts_completado") if estado == "Completada" else s.get("ts_proceso"), errors="coerce")
+        if pd.isna(momento) or not (d <= momento <= h):
+            continue
+        monto = _num(s.get("monto"))
+        coincide = diferencia is not None and abs(abs(_num(diferencia)) - monto) < 0.5
+        salida.append(
+            f"Pedido de {str(s.get('tipo', '')).lower()} por S/ {monto:,.2f}, {estado.lower()} el {momento:%d/%m %H:%M}"
+            + (": coincide con la diferencia" if coincide else "")
+        )
+    return salida
+
+
+# ---------------------------------------------------------------------
+# Patrones: quien acumula diferencias o repite el mismo monto
+# ---------------------------------------------------------------------
+MINIMO_PATRON = 3  # diferencias sin autorizar de una misma persona para que cuente como patron
+
+
+def patrones_en_items(items: pd.DataFrame, minimo: int = MINIMO_PATRON) -> list[dict]:
+    """`items`: lo que devuelve items_ticket() de las diferencias SIN autorizar de un periodo. Devuelve, por persona con `minimo` o
+    mas diferencias, cuantas son, cuanto faltó y sobró, si TODAS son faltantes y si algun monto se repite. Las de mas arriba primero."""
+    if items is None or items.empty:
+        return []
+    salida = []
+    for persona, g in items.groupby("persona", sort=False):
+        if len(g) < minimo:
+            continue
+        difs = g["diferencia"].astype(float)
+        montos = difs.abs().round(2).value_counts()
+        repetidos = [(float(m), int(n)) for m, n in montos.items() if n >= 2]
+        salida.append({
+            "persona": persona, "local": g["local"].mode().iloc[0], "n": int(len(g)),
+            "faltantes": float(-difs[difs < 0].sum()), "sobrantes": float(difs[difs > 0].sum()),
+            "solo_faltantes": bool((difs < 0).all()),
+            "repetido": max(repetidos, key=lambda x: (x[1], x[0])) if repetidos else None,
+        })
+    return sorted(salida, key=lambda p: (-p["n"], -p["faltantes"]))

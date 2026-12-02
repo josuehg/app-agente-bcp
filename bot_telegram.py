@@ -49,6 +49,7 @@ COMANDOS_MENU = [
     ("solicitudes", "Pedidos de efectivo o saldo pendientes"),
     ("incidencias", "Fallas abiertas: internet, cargador, equipo"),
     ("diferencias", "Diferencias grandes sin autorizar"),
+    ("patrones", "Quién acumula diferencias o repite montos"),
     ("pdfdif", "PDF con las diferencias de todas las sucursales"),
     ("ayuda", "Ver todos los comandos"),
     ("id", "Ver tu chat id"),
@@ -209,6 +210,15 @@ def generar_respuesta(comando: str, argumento: str) -> str:
         return rp.reporte_solicitudes(_fresco(sh.get_solicitudes_df), sh.ahora_local().replace(tzinfo=None))
     if comando == "incidencias":
         return rp.reporte_incidencias(_fresco(sh.get_incidencias_df), sh.ahora_local().replace(tzinfo=None), argumento)
+    if comando == "patrones":
+        dias, filtro = 14, []
+        for p in argumento.split():
+            if p.isdigit():
+                dias = int(p)
+            else:
+                filtro.append(p)
+        registros, ajustes = _fresco(sh.get_registros_df, sh.get_ajustes_df)
+        return rp.reporte_patrones(registros, ajustes, hoy, dias, " ".join(filtro))
     if comando == "pdfdif":
         return _pdf_diferencias(argumento, hoy)
     if comando == "diferencias":

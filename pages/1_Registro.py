@@ -142,6 +142,23 @@ if usa_lista:
 else:
     nombre = st.text_input("Nombre de quien registra", key=f"nombre_{v}")
 
+# Aviso: si a esta persona se le cargan diferencias que todavia no respondio (tiene 48 horas), se lo decimos al entrar.
+if nombre.strip() and _lectura_ok:
+    try:
+        _pend_conf = sh.conformidades_pendientes(registros_df, local, nombre.strip())
+        _n_pend_conf = int((_pend_conf["situacion"] != sh.SITUACION_RESPONDIDA).sum()) if not _pend_conf.empty else 0
+    except Exception:
+        _n_pend_conf = 0  # es solo un aviso: si Google esta ocupado, el formulario sigue igual
+    if _n_pend_conf:
+        st.warning(
+            f"✍️ Tienes **{_n_pend_conf}** diferencia(s) cargada(s) a tu nombre sin responder. Tienes "
+            f"{sh.HORAS_PLAZO_CONFORMIDAD} horas para decir si estás conforme."
+        )
+        try:
+            st.page_link("pages/10_Conformidad.py", label="Responder en «Mi conformidad»", icon="✍️")
+        except Exception:
+            pass
+
 # ---------------------------------------------------------------------
 # Pista del estado del turno + control de "cierra otra persona"
 #
@@ -348,6 +365,13 @@ if hay_justif:
     _pista = sh.pista_diferencia(_ref, {**cantidades, "tarjeta": tarjeta, "total": total})
     if _pista:
         st.info(f"💡 {_pista}")
+    try:  # pedidos de efectivo o saldo de este local dentro del tramo: otra posible explicacion
+        for _sol in sh.solicitudes_en_ventana(
+            sh.get_solicitudes_df(), local, _ref["timestamp"], sh.ahora_local().replace(tzinfo=None), dif_ref
+        ):
+            st.info(f"📨 {_sol}. Revisa si ese movimiento quedó completo.")
+    except Exception:
+        pass  # es solo una pista: si Google esta ocupado, el formulario sigue igual
     justif_recontado = st.checkbox("✅ Recontré todo el efectivo y la tarjeta", key=f"justif_recont_{v}")
     justif_causa = (
         st.selectbox(

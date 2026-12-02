@@ -43,6 +43,8 @@ from cuadre import (
     etiqueta_gravedad,
     etiqueta_tipo_incidencia,
     incidencias_abiertas,
+    patrones_en_items,
+    MINIMO_PATRON,
 )
 
 _MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
@@ -77,6 +79,8 @@ AYUDA = (
     "   🔎 Diferencias de más de S/ {umbral:g} que todavía NO están autorizadas (últimos 7 días)\n"
     "/pdfdif\n"
     "   📄 PDF con las diferencias rojas de todas las sucursales (por defecto, las del mes)\n"
+    "/patrones\n"
+    "   🔎 Quién acumula diferencias sin autorizar o repite el mismo monto (últimos 14 días)\n"
     "/solicitudes\n"
     "   📨 Pedidos de efectivo o saldo que están esperando\n"
     "/incidencias\n"
@@ -743,6 +747,39 @@ def resumen_diario(registros, config, encuestas, ajustes, solicitudes, hoy: date
     else:
         partes.append("⭐ Hoy no se registraron encuestas.")
     return "\n\n———————\n\n".join(partes)
+
+
+# ---------------------------------------------------------------------
+# /patrones: quien acumula diferencias sin autorizar o repite el mismo monto
+# ---------------------------------------------------------------------
+def reporte_patrones(registros: pd.DataFrame, ajustes, hoy: date, dias: int = 14, local_filtro: str = "",
+                     minimo: int = MINIMO_PATRON) -> str:
+    dias = max(1, min(int(dias), 90))
+    desde = hoy - timedelta(days=dias - 1)
+    titulo = f"🔎 <b>Patrones de diferencias</b> — últimos {dias} día(s)\n(solo lo que sigue sin autorizar; desde {minimo} por persona)"
+    if registros is None or registros.empty:
+        return f"{titulo}\n\nTodavía no hay registros."
+    elegidos = buscar_locales(local_filtro, registros["local"].unique())
+    if not elegidos:
+        return f"No encontré ningún local que se parezca a «{esc(local_filtro)}»."
+    base = _base_periodo(registros, ajustes, desde, hoy, elegidos)
+    patrones = patrones_en_items(base["items"], minimo)
+    if not patrones:
+        return f"{titulo}\n\n✅ No hay patrones: nadie tiene {minimo} o más diferencias sin autorizar en ese tiempo."
+    bloques = []
+    for p in patrones:
+        lineas = [
+            f"👤 <b>{esc(p['persona'])}</b> ({esc(p['local'])})",
+            f"   🔴 {p['n']} diferencias",
+            f"   📉 Faltaron: {soles(p['faltantes'])}",
+            f"   📈 Sobraron: {soles(p['sobrantes'])}",
+        ]
+        if p["solo_faltantes"]:
+            lineas.append("   ⚠️ Todas son faltantes")
+        if p["repetido"]:
+            lineas.append(f"   🔁 El mismo monto se repite: {soles(p['repetido'][0])} ({p['repetido'][1]} veces)")
+        bloques.append("\n".join(lineas))
+    return f"{titulo}\n\n" + "\n\n".join(bloques)
 
 
 # ---------------------------------------------------------------------
