@@ -132,8 +132,7 @@ AYUDA = (
     "   <code>/ranking anterior colon</code>\n"
     "\n"
     "🔔 Además te aviso solo: diferencias grandes, pedidos y fallas nuevos (un solo aviso al crearse; si siguen sin cambiar de estado, te los recuerdo cada 24 h), "
-    "turnos sin cerrar, el PDF de diferencias el día siguiente al corte de cada ciclo "
-    "y la liquidación de descuentos la víspera del pago de cada ciclo.\n"
+    "turnos sin cerrar y, el día de corte de cada trabajador, su hoja individual en PDF.\n"
     "✅ Si tu id de usuario está en la lista de autorizadores, las alertas de diferencias traen botones para <b>autorizar</b> o "
     "<b>rechazar</b> sin entrar al Dashboard. Escribe /id para ver tu id.\n"
     "🆔 /id — tu número de chat y tu id de usuario"
@@ -1097,6 +1096,29 @@ def tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, de
     ).reset_index(drop=True)
     resultado.attrs["pol_suc"] = pol_suc   # por sucursal: techo y lo que lo pasa (lo asume la empresa)
     return resultado
+
+
+def resumen_trabajador(registros, config, encuestas, notas, ajustes, personal, persona: str, desde: date, hasta: date,
+                       hoy: date, conformidades=None) -> dict:
+    """Lo de UN trabajador para su hoja: descuento, meta y encuestas de su periodo, e incentivo del mes calendario en que
+    cierra (la misma regla que la Liquidacion). El reparto de sucursal necesita todos los locales."""
+    locales = sorted(registros["local"].unique())
+
+    def _fila(a: date, b: date) -> dict:
+        t = tabla_liquidacion(registros, config, encuestas, notas, ajustes, personal, a, b, locales, conformidades=conformidades)
+        mia = t[t["Persona"].map(_clave) == _clave(persona)] if not t.empty else t
+        return mia.iloc[0].to_dict() if not mia.empty else {}
+
+    mes_ini = hasta.replace(day=1)
+    mes_fin = min((mes_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1), hoy)
+    ciclo, mes = _fila(desde, min(hasta, hoy)), _fila(mes_ini, mes_fin)
+    return {
+        "turnos_con_meta": int(ciclo.get("Turnos con meta", 0)), "meta_cumplida": int(ciclo.get("Meta cumplida", 0)),
+        "encuestas": int(ciclo.get("Encuestas llenadas", 0)), "incentivo": float(mes.get("Incentivo a pagar (S/)", 0.0)),
+        "incentivo_desde": mes_ini, "incentivo_hasta": mes_fin,
+        "a_favor": float(ciclo.get("A favor (S/)", 0.0)), "a_descontar": float(ciclo.get("A descontar (S/)", 0.0)),
+        "items_grandes": int(ciclo.get("Ítems grandes", 0)),
+    }
 
 
 COLUMNAS_PAGO_CICLO = [

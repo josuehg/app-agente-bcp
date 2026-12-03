@@ -173,12 +173,37 @@ def totales_hoja(tabla: pd.DataFrame) -> dict:
     return t
 
 
-def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas: pd.DataFrame | None = None) -> str:
+def lineas_resumen(tabla: pd.DataFrame, entregas: pd.DataFrame | None, resumen: dict) -> list[tuple[str, str]]:
+    """(dato, valor) del resumen del trabajador. `resumen` viene de reportes.resumen_trabajador()."""
+    t = totales_hoja(tabla)
+    meta = f"{resumen['meta_cumplida']} de {resumen['turnos_con_meta']} turnos" if resumen["turnos_con_meta"] else "sin meta"
+    autorizadas = str(t["autorizadas"]) + (f" (S/ {_soles(t['monto_autorizado'], True)})" if t["autorizadas"] else "")
+    lineas = [
+        ("Días trabajados", f"{t['dias']} ({t['turnos']} turnos)"),
+        ("Operaciones", f"{t['operaciones']:,}"),
+        ("Meta de operaciones cumplida", meta),
+        ("Encuestas llenadas", str(resumen["encuestas"])),
+        (f"Incentivo a pagar ({resumen['incentivo_desde']:%d/%m} al {resumen['incentivo_hasta']:%d/%m})", f"S/ {_soles(resumen['incentivo'])}"),
+        ("Diferencias pendientes", f"{t['pendientes']} (faltan S/ {_soles(t['faltantes'])}, sobran S/ {_soles(t['sobrantes'])})"),
+        ("Diferencias autorizadas", autorizadas),
+        ("Entregas de caja con diferencia", str(0 if entregas is None else len(entregas))),
+        ("A favor (repuesto)", f"S/ {_soles(resumen['a_favor'])}"),
+        ("Descuento calculado (sujeto a revisión)", f"S/ {_soles(resumen['a_descontar'])}"),
+    ]
+    if resumen["items_grandes"]:
+        lineas.append(("Diferencias grandes, se revisan aparte", str(resumen["items_grandes"])))
+    return lineas
+
+
+def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas: pd.DataFrame | None = None,
+               resumen: dict | None = None) -> str:
     """El texto corto (HTML de Telegram, un dato por linea) que acompana al PDF cuando lo manda el bot."""
     import html
 
     t = totales_hoja(tabla)
     lineas = [f"📄 <b>Hoja de control de caja</b> — {html.escape(persona)}", f"📅 {html.escape(titulo_periodo)}"]
+    if resumen is not None:
+        return "\n".join(lineas + [f"• {html.escape(d)}: {html.escape(v)}" for d, v in lineas_resumen(tabla, entregas, resumen)])
     n_ent = 0 if entregas is None else int(len(entregas))
     if not t["turnos"] and not n_ent:
         return "\n".join(lineas + ["ℹ️ No tiene turnos en este periodo."])
@@ -195,7 +220,7 @@ def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas:
 
 
 def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: dt.date, titulo_periodo: str,
-                     generado: dt.datetime, entregas: pd.DataFrame | None = None) -> bytes:
+                     generado: dt.datetime, entregas: pd.DataFrame | None = None, resumen: dict | None = None) -> bytes:
     """El PDF (horizontal, A4) para imprimir y firmar. `tabla` viene de hoja_cajero()."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
@@ -281,14 +306,14 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
         pdf.ln(2)
         pdf.set_font("Helvetica", "B", 8.5)
         pdf.set_text_color(0, 0, 0)
-        resumen = (
+        linea_totales = (
             f"Días trabajados: {t['dias']}   ·   Turnos: {t['turnos']}   ·   Operaciones: {t['operaciones']:,}   ·   "
             f"Diferencias pendientes: {t['pendientes']}"
         )
         if t["pendientes"]:
-            resumen += f" (faltantes S/ {_soles(t['faltantes'])}, sobrantes S/ {_soles(t['sobrantes'])})"
-        resumen += f"   ·   Autorizadas: {t['autorizadas']}"
-        pdf.cell(0, 5, _t(resumen), new_x="LMARGIN", new_y="NEXT")
+            linea_totales += f" (faltantes S/ {_soles(t['faltantes'])}, sobrantes S/ {_soles(t['sobrantes'])})"
+        linea_totales += f"   ·   Autorizadas: {t['autorizadas']}"
+        pdf.cell(0, 5, _t(linea_totales), new_x="LMARGIN", new_y="NEXT")
 
     # --- entregas de caja con diferencia (del Cierre de un turno a la siguiente Apertura)
     if tabla is not None and not tabla.empty or not entregas.empty:
@@ -325,6 +350,23 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                     fila.cell(_soles(r["diferencia"], True), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
                     fila.cell(_t(r["a_cargo"] + ("" if r["rol"].startswith("Cerró") else " (no es suyo)")))
                     fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
+
+    # --- resumen del trabajador (no se parte entre hojas)
+    if resumen is not None:
+        datos = lineas_resumen(tabla, entregas, resumen)
+        if pdf.will_page_break(10 + 4.6 * len(datos)):
+            pdf.add_page()
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.set_text_color(*AZUL)
+        pdf.cell(0, 6, _t("Resumen del periodo"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 8.5)
+        with pdf.table(col_widths=(80, 60), width=140, align="LEFT", first_row_as_headings=False, line_height=4.6) as tabla_res:
+            for dato, valor in datos:
+                fila = tabla_res.row()
+                fila.cell(_t(dato))
+                fila.cell(_t(valor), style=FontFace(emphasis="BOLD"))
 
     # --- firmas (no se parten entre hojas)
     if pdf.will_page_break(34):

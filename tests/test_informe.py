@@ -298,7 +298,7 @@ def _programador(monkeypatch, enviar_ok=True):
     import bot_telegram as bot
 
     bot = _bot_con_datos(monkeypatch)
-    monkeypatch.delenv("PDF_DIFERENCIAS_DIA", raising=False)
+    monkeypatch.setenv("PDF_DIFERENCIAS_DIA", "auto")   # apagado de fabrica; estas pruebas lo prenden
     monkeypatch.delenv("PDF_DIFERENCIAS_HORA", raising=False)
     monkeypatch.setattr(bot.sh, "telegram_chat_ids", lambda: ["111", "-100222"])
     enviados, guardado = [], []
@@ -377,9 +377,10 @@ def test_el_pdf_automatico_forma_parte_de_las_tareas_del_bot_y_de_la_ayuda(monke
     monkeypatch.setattr(prog, "_liquidacion_final", lambda ahora: None)
     monkeypatch.setattr(prog, "_turnos", lambda ahora: None)
     monkeypatch.setattr(prog, "_incidencias", lambda ahora: None)
+    monkeypatch.setattr(prog, "_hojas_corte", lambda ahora: None)
     prog.tick(dt.datetime(2026, 10, 1, 10, 0))
     assert len(enviados) == 2
-    assert "el PDF de diferencias el día siguiente al corte de cada ciclo" in rp.AYUDA
+    assert "su hoja individual en PDF" in rp.AYUDA
 
 
 # ---------------------------------------------------------------------

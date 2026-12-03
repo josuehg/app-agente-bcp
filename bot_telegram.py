@@ -363,15 +363,28 @@ def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
     persona = candidatos[0]
     corte, _ = rp.ciclo_de_persona(_personal_df(), persona)   # el ciclo de ESTA persona (28 si no tiene uno propio)
     desde, hasta, titulo = inf.periodo_informe(clave, hoy, corte=corte)
-    return _documento_hoja(registros, ajustes, persona, desde, hasta, titulo)
+    try:
+        resumen = _resumen_hoja(registros, ajustes, persona, desde, hasta)
+    except Exception as e:  # sin el resumen, la hoja pedida a mano sale igual
+        log(f"resumen de la hoja: {type(e).__name__}: {e}")
+        resumen = None
+    return _documento_hoja(registros, ajustes, persona, desde, hasta, titulo, resumen)
 
 
-def _documento_hoja(registros, ajustes, persona: str, desde, hasta, titulo: str) -> Documento:
+def _resumen_hoja(registros, ajustes, persona: str, desde, hasta) -> dict:
+    config, encuestas, notas, conformidades = _fresco(
+        sh.get_config_df, sh.get_encuestas_df, sh.get_notas_df, sh.get_conformidades_df
+    )
+    return rp.resumen_trabajador(registros, config, encuestas, notas, ajustes, _personal_df(), persona, desde, hasta,
+                                 sh.hoy_local(), conformidades)
+
+
+def _documento_hoja(registros, ajustes, persona: str, desde, hasta, titulo: str, resumen: dict | None = None) -> Documento:
     tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
     entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta)
-    pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas)
+    pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas, resumen)
     nombre_pdf = f"hoja_{rp._clave(persona).replace(' ', '_')}_{desde:%Y%m%d}_{hasta:%Y%m%d}.pdf"
-    return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla, entregas))
+    return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla, entregas, resumen))
 
 
 def _diferencias_por_dia(argumento: str, hoy) -> str:
@@ -666,9 +679,10 @@ def hora_resumen() -> int | None:
 
 
 def dia_liquidacion() -> int | None:
-    """None si LIQUIDACION_DIA es 'off' (la liquidacion automatica apagada). Prendida (por defecto), sale la VISPERA del pago de
+    """None si la liquidacion automatica (la de TODOS) esta apagada, que es lo normal: cada trabajador tiene su hoja el dia
+    de corte. Con LIQUIDACION_DIA = 'auto' vuelve a salir la VISPERA del pago de
     cada ciclo (con el ciclo de siempre, el ultimo dia del mes, a las 21:30): cada trabajador con SU dia de pago."""
-    valor = (sh._secreto("liquidacion_dia", "LIQUIDACION_DIA") or "auto").strip().lower()
+    valor = (sh._secreto("liquidacion_dia", "LIQUIDACION_DIA") or "off").strip().lower()
     return None if valor in ("off", "no", "0", "apagado") else 31
 
 
@@ -746,9 +760,10 @@ def corte_que_toca(ahora, corte: int, minutos: int):
 
 
 def dia_pdf_diferencias() -> int | None:
-    """None si PDF_DIFERENCIAS_DIA es 'off' (el PDF automatico apagado). Prendido (por defecto), sale solo el DIA SIGUIENTE al
+    """None si el PDF automatico de diferencias de TODOS esta apagado, que es lo normal. Con PDF_DIFERENCIAS_DIA = 'auto'
+    sale solo el DIA SIGUIENTE al
     corte de cada ciclo (con el ciclo de siempre, el 29), a la hora de PDF_DIFERENCIAS_HORA."""
-    valor = (sh._secreto("pdf_diferencias_dia", "PDF_DIFERENCIAS_DIA") or "auto").strip().lower()
+    valor = (sh._secreto("pdf_diferencias_dia", "PDF_DIFERENCIAS_DIA") or "off").strip().lower()
     return None if valor in ("off", "no", "0", "apagado") else 29
 
 
@@ -986,7 +1001,8 @@ class Programador:
                     marca = f"{rp._clave(persona)}|{hasta}"
                     if rp.ciclo_de_persona(mapa, persona) != g or marca in enviadas:
                         continue
-                    doc = _documento_hoja(registros, ajustes, persona, desde, hasta, f"Ciclo {titulo}")
+                    resumen = _resumen_hoja(registros, ajustes, persona, desde, hasta)
+                    doc = _documento_hoja(registros, ajustes, persona, desde, hasta, f"Ciclo {titulo}", resumen)
                     if enviar_documento_a_todos(self.token, doc) == 0:
                         raise RuntimeError("Telegram no aceptó el archivo")
                     sh.guardar_estado_bot("hoja_corte", marca, unico=False)

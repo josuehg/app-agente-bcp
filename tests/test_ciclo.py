@@ -129,7 +129,7 @@ def _prog(monkeypatch):
     pedidos = []
     import bot_telegram as bot
 
-    monkeypatch.delenv("LIQUIDACION_DIA", raising=False)
+    monkeypatch.setenv("LIQUIDACION_DIA", "auto")   # apagada de fabrica; estas pruebas la prenden
     monkeypatch.delenv("LIQUIDACION_FINAL_DIA", raising=False)
     monkeypatch.setattr(bot, "_personal_df", lambda: None)             # sin ciclos propios, salvo que la prueba los ponga
     monkeypatch.setattr(bot, "generar_respuesta", lambda comando, arg: pedidos.append((comando, arg)) or "texto")
