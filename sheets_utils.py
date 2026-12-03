@@ -39,6 +39,8 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 
+import calendario
+
 # Logica pura del cuadre por turno (no depende de streamlit ni Google).
 # Se re-exporta para que el resto de la app la use como sh.calcular_cortes, etc.
 from cuadre import (  # noqa: F401  (re-export para el resto de la app)
@@ -1152,6 +1154,34 @@ def get_personal_df() -> pd.DataFrame:
     for col in COLUMNAS_PERSONAL:
         df[col] = df[col].fillna("").astype(str).str.strip()
     return df
+
+
+def _acceso_calendario() -> tuple[str, str]:
+    return (_secreto("calendario_supabase_url", "CALENDARIO_SUPABASE_URL"),
+            _secreto("calendario_supabase_key", "CALENDARIO_SUPABASE_KEY"))
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def sincronizar_calendario() -> dict | None:
+    """Pone en la hoja Personal el dia de pago que cada cajero tiene en Calendario (ver calendario.py). Como mucho una vez
+    cada 5 minutos. None si no esta configurado. Si algo falla no se cambia nada mas y queda el motivo en 'error'."""
+    url, clave = _acceso_calendario()
+    if not url or not clave:
+        return None
+    resultado = {"cambios": [], "avisos": [], "error": "", "hora": ahora_local().strftime("%H:%M")}
+    try:
+        gastos = calendario.gastos_de_cajeros(calendario.leer_gastos(url, clave), hoy_local())
+        if not gastos:
+            resultado["error"] = f"Calendario no devolvió ningún gasto de {calendario.SUBCATEGORIA}."
+            return resultado
+        get_personal_df.clear()
+        cambios, resultado["avisos"] = calendario.planificar(gastos, get_personal_df().to_dict("records"))
+        for c in cambios:
+            guardar_ciclo_persona(c["nombre"], c["local"], c["dia_corte"], c["dia_pago"])
+            resultado["cambios"].append(c)
+    except Exception as e:
+        resultado["error"] = f"No se pudo sincronizar ({type(e).__name__}: {e})."
+    return resultado
 
 
 def nombre_oficial(nombre, local) -> str:

@@ -771,6 +771,7 @@ class Programador:
             if self.estado is None:
                 return
         ahora = ahora or sh.ahora_local().replace(tzinfo=None)
+        self._calendario()
         self._resumen(ahora)
         self._liquidacion(ahora)
         self._liquidacion_final(ahora)
@@ -779,6 +780,15 @@ class Programador:
         self._solicitudes(ahora)
         self._pdf_diferencias(ahora)
         self._notas_correo(ahora)
+
+    def _calendario(self) -> None:
+        """Antes de usar los ciclos, trae de Calendario los dias de pago (sin mandar mensajes; como mucho cada 5 min)."""
+        try:
+            resultado = sh.sincronizar_calendario()
+            if resultado and resultado["error"]:
+                log(resultado["error"])
+        except Exception as e:
+            log(f"calendario: {type(e).__name__}: {e}")
 
     def _resumen(self, ahora) -> None:
         minutos = hora_resumen()

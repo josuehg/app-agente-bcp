@@ -1364,6 +1364,24 @@ with tab_personal:
         "dos personas (p. ej. «Ana»), se usa el local del registro para decidir cuál es."
     )
 
+    _cal = sh.sincronizar_calendario()   # el dia de pago de cada cajero viene de la app Calendario
+    if _cal is not None:
+        if _cal["error"]:
+            st.warning(f"📅 Calendario: {_cal['error']} Se mantienen los días de pago que ya estaban.")
+        else:
+            st.caption(
+                f"📅 Los días de pago vienen de Calendario (Gastos → Planilla → AGENTES BCP). Última revisión: {_cal['hora']}. "
+                "El corte queda un día antes del pago. Cámbialos allá: lo que cambies aquí se reemplaza."
+            )
+        for _c in _cal["cambios"]:
+            _corte_txt = "fin de mes" if _c["dia_corte"] == 31 else f"el {_c['dia_corte']}"
+            st.success(f"{_c['nombre']}: día de pago {_c['antes'] or 'sin fijar'} → {_c['dia_pago']}, corte {_corte_txt}.")
+        for _a in _cal["avisos"]:
+            st.warning(_a)
+        if st.button("🔄 Sincronizar con Calendario ahora", key="cal_sync"):
+            sh.sincronizar_calendario.clear()
+            st.rerun()
+
     personal_df = sh.get_personal_df()
     if personal_df.empty:
         st.info("Todavía no hay personal cargado. Agrega a la primera persona abajo.")
