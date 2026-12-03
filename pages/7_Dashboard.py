@@ -1364,13 +1364,13 @@ with tab_personal:
         "dos personas (p. ej. «Ana»), se usa el local del registro para decidir cuál es."
     )
 
-    _cal = sh.sincronizar_calendario()   # el dia de pago de cada cajero viene de la app Calendario
+    _cal = sh.sincronizar_calendario()   # el dia de pago de cada trabajador viene de la app Calendario
     if _cal is not None:
         if _cal["error"]:
             st.warning(f"📅 Calendario: {_cal['error']} Se mantienen los días de pago que ya estaban.")
         else:
             st.caption(
-                f"📅 Los días de pago vienen de Calendario (Gastos → Planilla → AGENTES BCP). Última revisión: {_cal['hora']}. "
+                f"📅 Los días de pago vienen de Calendario (Gastos → Planilla). Última revisión: {_cal['hora']}. "
                 "El corte queda un día antes del pago. Cámbialos allá: lo que cambies aquí se reemplaza."
             )
         for _c in _cal["cambios"]:

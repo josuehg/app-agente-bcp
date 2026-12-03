@@ -1,4 +1,4 @@
-"""El dia de pago de cada cajero sale de la app Calendario (Control Compras): Gastos -> Planilla -> AGENTES BCP.
+"""El dia de pago de cada trabajador sale de la app Calendario (Control Compras): Gastos -> Planilla (todos los grupos).
 
 Solo se LEE Calendario, y de alli solo importa el "Dia N" de cada gasto. Aqui no se escribe nada ni se usa streamlit ni
 Google (para probarlo con pytest): sheets_utils.py aplica los cambios en la hoja Personal."""
@@ -12,9 +12,9 @@ from datetime import date
 
 from cuadre import dia_valido
 
-SUBCATEGORIA = "AGENTES BCP"
+CATEGORIA = "Planilla"
 # Palabras del nombre del gasto que no son el nombre de la persona ("SUELDO BCP NOEMI TARDES" -> noemi).
-_NO_SON_NOMBRE = {"sueldo", "cajero", "cajera", "bcp", "agente", "pago", "turno", "de", "tarde", "tardes", "manana", "mananas"}
+_NO_SON_NOMBRE = {"sueldo", "cajero", "cajera", "bcp", "agente", "agentes", "tecnico", "tecnica", "pago", "turno", "de", "tarde", "tardes", "manana", "mananas"}
 
 
 def _sin_tildes(texto) -> str:
@@ -35,7 +35,7 @@ def _clave_local(local) -> str:
 
 def leer_gastos(url: str, clave: str, abrir=urllib.request.urlopen) -> list[dict]:
     """Las plantillas de gasto fijo de Calendario (solo lectura, por la API REST de Supabase)."""
-    consulta = urllib.parse.urlencode({"select": "name,subcategory,branch,pay_day,frequency,active,end_month"})
+    consulta = urllib.parse.urlencode({"select": "name,category,branch,pay_day,frequency,active,end_month"})
     pedido = urllib.request.Request(
         f"{url.rstrip('/')}/rest/v1/fixed_expenses?{consulta}",
         headers={"apikey": clave, "Authorization": f"Bearer {clave}", "Accept": "application/json"},
@@ -44,12 +44,12 @@ def leer_gastos(url: str, clave: str, abrir=urllib.request.urlopen) -> list[dict
         return json.load(respuesta)
 
 
-def gastos_de_cajeros(gastos: list[dict], hoy: date) -> list[dict]:
-    """Los gastos activos y vigentes de la subcategoria AGENTES BCP."""
+def gastos_de_planilla(gastos: list[dict], hoy: date) -> list[dict]:
+    """Los gastos activos y vigentes de la categoria Planilla."""
     mes = hoy.replace(day=1).isoformat()
     return [
         g for g in gastos
-        if _palabras(g.get("subcategory")) == _palabras(SUBCATEGORIA)
+        if _palabras(g.get("category")) == _palabras(CATEGORIA)
         and g.get("active", True)
         and not (g.get("end_month") and str(g["end_month"]) < mes)
     ]
@@ -85,25 +85,26 @@ def planificar(gastos: list[dict], personal: list[dict]) -> tuple[list[dict], li
     filas_de: dict[str, list] = {}
     gastos_de: dict[str, list] = {}
     avisos: list[str] = []
+    sin_persona: list[str] = []
 
     for g in gastos:
         etiqueta = f"{g.get('name')} ({g.get('branch') or 'sin local'})"
         calzan = _buscar_persona(g, filas)
         nombres = sorted({f["nombre"] for f in calzan})
         if not nombres:
-            avisos.append(f"{etiqueta}: no hay nadie con ese nombre o alias en Personal.")
+            sin_persona.append(etiqueta)
             continue
         if len(nombres) > 1:
             avisos.append(f"{etiqueta}: puede ser {' o '.join(nombres)}. Agrega un alias que los distinga.")
-            continue
-        if g.get("frequency") == "quincenal":
-            avisos.append(f"{etiqueta}: en Calendario es quincenal y Agente solo maneja un día de pago.")
             continue
         dia = dia_valido(g.get("pay_day"))
         if dia is None:
             avisos.append(f"{etiqueta}: no tiene un día de pago válido.")
             continue
         nombre = nombres[0]
+        if g.get("frequency") == "quincenal":
+            # Agente maneja un solo dia de pago: los descuentos van en el primero de los dos.
+            avisos.append(f"{etiqueta}: es quincenal; sus descuentos van en el pago del día {dia}.")
         filas_de[nombre] = [f for f in filas if f["nombre"] == nombre]
         en_su_local = _clave_local(g.get("branch")) in {_clave_local(f.get("local")) for f in filas_de[nombre]}
         dias.setdefault(nombre, []).append((dia, en_su_local))
@@ -125,4 +126,6 @@ def planificar(gastos: list[dict], personal: list[dict]) -> tuple[list[dict], li
             if antes == dia and dia_valido(f.get("dia_corte")) == corte:
                 continue
             cambios.append({"nombre": nombre, "local": f.get("local", ""), "antes": antes, "dia_pago": dia, "dia_corte": corte})
+    if sin_persona:
+        avisos.append(f"Sin nadie con ese nombre o alias en Personal: {'; '.join(sin_persona)}.")
     return cambios, avisos

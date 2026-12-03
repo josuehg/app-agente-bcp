@@ -8,7 +8,7 @@ import cuadre
 
 
 def _gasto(nombre, dia, local, **extra):
-    return {"name": nombre, "pay_day": dia, "branch": local, "subcategory": "AGENTES BCP", "frequency": "mensual",
+    return {"name": nombre, "pay_day": dia, "branch": local, "category": "Planilla", "frequency": "mensual",
             "active": True, "end_month": None, **extra}
 
 
@@ -54,10 +54,22 @@ def test_dos_dias_y_ninguno_de_su_local_no_se_cambia():
     assert len(avisos) == 1 and "días distintos" in avisos[0]
 
 
-def test_sin_persona_o_quincenal_solo_avisa():
-    gastos = [GASTOS[1], _gasto("SUELDO BCP MARIA", 1, "ZOLEZZI B", frequency="quincenal")]
-    cambios, avisos = ca.planificar(gastos, [_persona("Maria"), _persona("Elena", activo="no")])
-    assert cambios == [] and len(avisos) == 2
+def test_sin_persona_se_avisa_todo_junto():
+    cambios, avisos = ca.planificar(GASTOS[1:3], [_persona("Elena", activo="no")])
+    assert cambios == [] and len(avisos) == 1 and "ELENA" in avisos[0] and "MARIA" in avisos[0]
+
+
+def test_quincenal_descuenta_en_el_primer_pago_y_lo_avisa():
+    dirse = [_gasto("SUELDO DIRSE", 1, "FAUCETTE", frequency="quincenal")]
+    cambios, avisos = ca.planificar(dirse, [_persona("Dirse Ramos", "Fau-H4900", alias="Dirse")])
+    assert _por_nombre(cambios) == {"Dirse Ramos": (31, 1)} and "quincenal" in avisos[0]
+
+
+def test_los_tecnicos_tambien_se_sincronizan():
+    gastos = [_gasto("SUELDO ANA MARITZA", 1, "FERRER 213"), _gasto("SUELDO RUTH", 1, "ZOLEZZI B")]
+    personal = [_persona("Ana Machaca", "Fer213-H6325", alias="Ana Machaca|Ana Maritza Machaca Vilca"),
+                _persona("Ana León", "Colon-H0715"), _persona("Ruth Pari", "ZolB-H4863", alias="Ruth")]
+    assert _por_nombre(ca.planificar(gastos, personal)[0]) == {"Ana Machaca": (31, 1), "Ruth Pari": (31, 1)}
 
 
 def test_se_encuentra_por_alias_y_no_repite_cambios():
@@ -82,13 +94,13 @@ def test_cada_corte_se_paga_en_el_mismo_mes_o_al_dia_siguiente():
             assert 0 < (cuadre.fecha_pago(fin, dia) - fin).days <= 4, (dia, mes)
 
 
-def test_solo_gastos_vigentes_de_agentes_bcp():
+def test_solo_gastos_vigentes_de_planilla():
     gastos = GASTOS + [
-        _gasto("SUELDO ANA", 1, "FERRER 213", subcategory="TECNICOS"),
+        _gasto("ALQUILER", 1, "FERRER 213", category="Alquiler"),
         _gasto("SUELDO BCP VIEJA", 1, "COLON", active=False),
         _gasto("SUELDO BCP IDA", 1, "COLON", end_month="2026-10-01"),
     ]
-    assert ca.gastos_de_cajeros(gastos, date(2026, 12, 2)) == GASTOS
+    assert ca.gastos_de_planilla(gastos, date(2026, 12, 2)) == GASTOS
 
 
 def test_leer_gastos_solo_consulta():

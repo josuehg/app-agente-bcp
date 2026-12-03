@@ -1163,16 +1163,16 @@ def _acceso_calendario() -> tuple[str, str]:
 
 @st.cache_data(ttl=300, show_spinner=False)
 def sincronizar_calendario() -> dict | None:
-    """Pone en la hoja Personal el dia de pago que cada cajero tiene en Calendario (ver calendario.py). Como mucho una vez
+    """Pone en la hoja Personal el dia de pago que cada trabajador tiene en Calendario (ver calendario.py). Como mucho una vez
     cada 5 minutos. None si no esta configurado. Si algo falla no se cambia nada mas y queda el motivo en 'error'."""
     url, clave = _acceso_calendario()
     if not url or not clave:
         return None
     resultado = {"cambios": [], "avisos": [], "error": "", "hora": ahora_local().strftime("%H:%M")}
     try:
-        gastos = calendario.gastos_de_cajeros(calendario.leer_gastos(url, clave), hoy_local())
+        gastos = calendario.gastos_de_planilla(calendario.leer_gastos(url, clave), hoy_local())
         if not gastos:
-            resultado["error"] = f"Calendario no devolvió ningún gasto de {calendario.SUBCATEGORIA}."
+            resultado["error"] = f"Calendario no devolvió ningún gasto de {calendario.CATEGORIA}."
             return resultado
         get_personal_df.clear()
         cambios, resultado["avisos"] = calendario.planificar(gastos, get_personal_df().to_dict("records"))
