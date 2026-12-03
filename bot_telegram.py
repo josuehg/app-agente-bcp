@@ -363,6 +363,10 @@ def _hoja_cajero(argumento: str, hoy) -> "Documento | str":
     persona = candidatos[0]
     corte, _ = rp.ciclo_de_persona(_personal_df(), persona)   # el ciclo de ESTA persona (28 si no tiene uno propio)
     desde, hasta, titulo = inf.periodo_informe(clave, hoy, corte=corte)
+    return _documento_hoja(registros, ajustes, persona, desde, hasta, titulo)
+
+
+def _documento_hoja(registros, ajustes, persona: str, desde, hasta, titulo: str) -> Documento:
     tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
     entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta)
     pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas)
@@ -714,6 +718,33 @@ def silencio_incidencias():
         return sh.SILENCIO_INCIDENCIAS
 
 
+def hora_hojas_corte() -> int | None:
+    """Minutos desde medianoche a los que, el DIA DE CORTE, se manda la hoja de cada cajero (HOJAS_CORTE_HORA, 'HH:MM';
+    23:00 por defecto). None si es 'off'."""
+    valor = (sh._secreto("hojas_corte_hora", "HOJAS_CORTE_HORA") or "23:00").strip().lower()
+    if valor == "off":
+        return None
+    try:
+        horas, minutos = valor.split(":")
+        return int(horas) * 60 + int(minutos)
+    except ValueError:
+        return 23 * 60
+
+
+def corte_que_toca(ahora, corte: int, minutos: int):
+    """La fecha de corte cuyas hojas toca mandar ahora: hoy (desde la hora fijada) o ayer (si el bot estaba apagado).
+    None si no es ninguna."""
+    def es_corte(dia):
+        siguiente = (dia.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+        return dia.day == min(corte, (siguiente - dt.timedelta(days=1)).day)
+
+    hoy = ahora.date()
+    if es_corte(hoy) and ahora.hour * 60 + ahora.minute >= minutos:
+        return hoy
+    ayer = hoy - dt.timedelta(days=1)
+    return ayer if es_corte(ayer) else None
+
+
 def dia_pdf_diferencias() -> int | None:
     """None si PDF_DIFERENCIAS_DIA es 'off' (el PDF automatico apagado). Prendido (por defecto), sale solo el DIA SIGUIENTE al
     corte de cada ciclo (con el ciclo de siempre, el 29), a la hora de PDF_DIFERENCIAS_HORA."""
@@ -754,6 +785,7 @@ class Programador:
         self.proxima_revision_incidencias = 0.0
         self.proxima_revision_solicitudes = 0.0
         self.proximo_intento_pdf = 0.0
+        self.proximo_intento_hojas = 0.0
         self.proxima_revision_notas = 0.0
 
     def _cargar(self) -> None:
@@ -779,6 +811,7 @@ class Programador:
         self._incidencias(ahora)
         self._solicitudes(ahora)
         self._pdf_diferencias(ahora)
+        self._hojas_corte(ahora)
         self._notas_correo(ahora)
 
     def _calendario(self) -> None:
@@ -929,6 +962,40 @@ class Programador:
             except Exception as e:
                 log(f"PDF de diferencias: {type(e).__name__}: {e}")
                 self.proximo_intento_pdf = time.time() + 600
+
+    def _hojas_corte(self, ahora) -> None:
+        """El dia de corte de cada trabajador manda su hoja (PDF) del ciclo que cierra ese dia. Solo a quien tiene registros
+        en el ciclo, una vez por persona y corte."""
+        minutos = hora_hojas_corte()
+        if minutos is None or time.time() < self.proximo_intento_hojas:
+            return
+        try:
+            mapa = rp.ciclos_por_persona(_personal_df())
+            grupos = {cuadre.CICLO_POR_DEFECTO, *mapa.values()}
+            toca = {g: fin for g in grupos if (fin := corte_que_toca(ahora, g[0], minutos))}
+            if not toca:
+                return
+            registros, ajustes = _fresco(sh.get_registros_df, sh.get_ajustes_df)
+            if registros is None or registros.empty:
+                return
+            enviadas = set(self.estado.get("hoja_corte", []))
+            for g, fin in sorted(toca.items()):
+                desde, hasta, titulo = cuadre.ciclo_cerrado(fin + dt.timedelta(days=1), g[0])
+                del_ciclo = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
+                for persona in hoja.nombres_de(del_ciclo):
+                    marca = f"{rp._clave(persona)}|{hasta}"
+                    if rp.ciclo_de_persona(mapa, persona) != g or marca in enviadas:
+                        continue
+                    doc = _documento_hoja(registros, ajustes, persona, desde, hasta, f"Ciclo {titulo}")
+                    if enviar_documento_a_todos(self.token, doc) == 0:
+                        raise RuntimeError("Telegram no aceptó el archivo")
+                    sh.guardar_estado_bot("hoja_corte", marca, unico=False)
+                    self.estado.setdefault("hoja_corte", []).append(marca)
+                    enviadas.add(marca)
+                    log(f"hoja del corte enviada: {persona} ({titulo})")
+        except Exception as e:
+            log(f"hojas del corte: {type(e).__name__}: {e}")
+            self.proximo_intento_hojas = time.time() + 600
 
     def _notas_correo(self, ahora) -> None:
         """Avisa cuando el script del correo (apps_script/) cargo notas NPS nuevas o cambiadas en la hoja Notas, o
