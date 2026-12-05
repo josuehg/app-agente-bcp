@@ -604,7 +604,7 @@ def reporte_diferencias(registros: pd.DataFrame, hoy: date, dias: int = 7, umbra
     nota = "(incluye las autorizadas 🔷)" if incluir_autorizadas else "(las ya autorizadas en el Dashboard no se muestran)"
     pie_aut = f"\n\n🔷 {n_aut} ya autorizada(s) no se muestran. Escribe /diferencias todas para verlas." if n_aut else ""
     if not items:
-        return f"{titulo}\n{nota}\n\n✅ No hay diferencias pendientes de ese tamaño.{pie_aut}"
+        return f"{titulo}\n{nota}\n\n✅ No hay diferencias sin autorizar de ese tamaño.{pie_aut}"
     items.sort(key=lambda x: (x[0], x[1]), reverse=True)
     cuerpo = "\n\n".join(texto for _, _, texto in items[:20])
     mas = f"\n\n… y {len(items) - 20} más (míralas en el Dashboard)." if len(items) > 20 else ""

@@ -23,8 +23,8 @@ def test_la_hoja_junta_el_corte_y_la_entrega_de_quien_abrio_y_cerro():
     r = t.iloc[0]
     assert (r["fecha"], r["local"], r["turno"], r["rol"]) == (dt.date(2026, 10, 17), "Colon", "Tarde", "Abrió y cerró")
     assert (r["apertura"], r["cierre"], r["diferencia"], r["entrega"], r["operaciones"]) == (3500.0, 3480.0, -20.0, -80.0, 30.0)
-    # sin decidir: el corte de -20 queda Pendiente y la entrega de -80 (S/ 40 o mas) En observacion, que manda en el turno
-    assert r["estado"] == ic.OBSERVACION and r["dif_estado"] == ic.PENDIENTE and r["ent_estado"] == ic.OBSERVACION
+    # sin decidir, sea cual sea el monto
+    assert r["estado"] == ic.OBSERVACION and r["dif_estado"] == ic.OBSERVACION and r["ent_estado"] == ic.OBSERVACION
 
 
 def test_lo_autorizado_se_marca_y_lo_que_cuadra_dice_cuadra():
@@ -72,7 +72,7 @@ def test_totales_y_texto_de_la_hoja():
     txt = ic.texto_hoja("Pedro", "Mes actual", _hoja("Pedro", ti._ajustes(ti.AJ_CORTE)))
     assert "Hoja de control de caja</b> — Pedro" in txt and "🔴 Diferencias sin autorizar: 1" in txt and "Faltantes: S/ 80.00" in txt and "En observación: 1" in txt
     assert "No tiene turnos" in ic.texto_hoja("Nadie", "x", _hoja("Nadie"))
-    assert "Sin diferencias pendientes" in ic.texto_hoja("Luis", "x", _hoja("Luis"))
+    assert "No hay diferencias sin autorizar" in ic.texto_hoja("Luis", "x", _hoja("Luis"))
 
 
 def test_buscar_cajero_sin_acentos_ni_mayusculas_y_nombres_unicos():

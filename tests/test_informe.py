@@ -61,7 +61,7 @@ def test_diferencias_rojas_son_los_cortes_y_entregas_de_mas_de_un_sol():
     assert len(r) == 3 and set(r["local"]) == {"Colon"}  # Zol A cuadra: no sale
     assert list(r["tipo"]) == ["Corte", "Entrega de caja", "Corte"]
     assert list(r["diferencia"]) == [-20.0, -80.0, 3.0]
-    assert set(r["estado"]) <= {"Pendiente", "En observación"}   # sin decidir: segun el monto
+    assert set(r["estado"]) == {"En observación"}   # nadie ha decidido
     # al corte lo carga quien abrio; a la entrega, quien cerro
     assert list(r["cargo_a"]) == ["Pedro", "Pedro", "Ana"]
     assert r.loc[1, "persona"] == "Pedro → Ana"
@@ -86,7 +86,7 @@ def test_el_periodo_recorta_por_la_fecha_del_turno_y_del_cierre():
 
 def test_lo_autorizado_se_marca_con_quien_autorizo_y_el_motivo():
     r = inf.diferencias_rojas(_registros(), _ajustes(AJ_CORTE, AJ_ENTREGA), None, dt.date(2026, 10, 1), dt.date(2026, 10, 31))
-    assert list(r["estado"]) == ["Autorizada", "Autorizada", "Pendiente"]
+    assert list(r["estado"]) == ["Autorizada", "Autorizada", "En observación"]
     assert r.loc[0, "autorizo"] == "Josué" and r.loc[0, "motivo"] == "retiro para depósito"
     assert r.loc[1, "autorizo"] == "Josué" and r.loc[1, "motivo"] == "entregó a caja chica"
     assert r.loc[2, "autorizo"] == "" and r.loc[2, "motivo"] == ""
@@ -96,7 +96,7 @@ def test_un_ajuste_que_no_alcanza_queda_parcial_con_lo_que_falta():
     parcial = ("x3", "Colon", dt.date(2026, 10, 17), -10.0, "retiro", "Josué", "Tarde", "", "")
     r = inf.diferencias_rojas(_registros(), _ajustes(parcial), None, dt.date(2026, 10, 1), dt.date(2026, 10, 31))
     corte = r[r["tipo"] == "Corte"].iloc[0]
-    assert corte["estado"] == "Parcial" and corte["ajuste"] == -10.0 and corte["restante"] == -10.0
+    assert corte["estado"] == "En observación" and corte["ajuste"] == -10.0 and corte["restante"] == -10.0
 
 
 def test_la_conformidad_del_trabajador_sale_en_cada_diferencia():
@@ -170,12 +170,12 @@ def test_periodo_semana_son_los_ultimos_7_dias():
 def test_texto_que_acompana_al_pdf_un_dato_por_linea():
     r = inf.diferencias_rojas(_registros(), _ajustes(AJ_CORTE), None, dt.date(2026, 10, 1), dt.date(2026, 10, 31))
     assert inf.texto_resumen(r, "Mes actual · octubre 2026").split("\n") == [
-        "📄 <b>Diferencias por sucursal</b>", "📅 Mes actual · octubre 2026", "🔴 Sin autorizar: 2 (En observación: 1)", "📉 Faltantes: S/ 80.00",
+        "📄 <b>Diferencias por sucursal</b>", "📅 Mes actual · octubre 2026", "🔴 Sin autorizar: 2 (En observación: 2)", "📉 Faltantes: S/ 80.00",
         "📈 Sobrantes: S/ 3.00", "📊 Neto: S/ -77.00", "🔷 Autorizadas: 1 (no se listan; usa /pdfdif todas)",
     ]
     assert inf.texto_resumen(r, "x", True).endswith("🔷 Autorizadas: 1 (van en el detalle)")
     vacio = inf.texto_resumen(pd.DataFrame(columns=inf.COLUMNAS_INFORME), "Mes anterior")
-    assert vacio.split("\n") == ["📄 <b>Diferencias por sucursal</b>", "📅 Mes anterior", "✅ No hay diferencias pendientes"]
+    assert vacio.split("\n") == ["📄 <b>Diferencias por sucursal</b>", "📅 Mes anterior", "✅ No hay diferencias sin autorizar"]
 
 
 def _bot_con_datos(monkeypatch, registros=None, ajustes=None):
@@ -203,7 +203,7 @@ def test_pdfdif_manda_el_pdf_del_ciclo_en_curso_con_su_resumen(monkeypatch):
 def test_pdfdif_acepta_periodo_todas_y_local_en_cualquier_orden(monkeypatch):
     bot = _bot_con_datos(monkeypatch, ajustes=_ajustes(AJ_CORTE))
     ant = bot.procesar_mensaje(111, "/pdfdif anterior", ["111"])
-    assert ant.nombre == "diferencias_20250901_20250930.pdf".replace("2025", "2026") and "No hay diferencias pendientes" in ant.texto
+    assert ant.nombre == "diferencias_20250901_20250930.pdf".replace("2025", "2026") and "No hay diferencias sin autorizar" in ant.texto
     sem = bot.procesar_mensaje(111, "/pdfdif semana", ["111"])
     assert sem.nombre == "diferencias_20261012_20261018.pdf" and "Últimos 7 días" in sem.texto
     solo = bot.procesar_mensaje(111, "/pdfdif Colón todas", ["111"])  # sin acentos ni mayusculas da igual
@@ -212,7 +212,7 @@ def test_pdfdif_acepta_periodo_todas_y_local_en_cualquier_orden(monkeypatch):
     assert "No encontré ningún local" in bot.procesar_mensaje(111, "/pdfdif xyz", ["111"])
     # un local sin diferencias: el PDF sale igual, con el aviso de que no hay pendientes
     zol = bot.procesar_mensaje(111, "/pdfdif zol", ["111"])
-    assert isinstance(zol, bot.Documento) and "No hay diferencias pendientes" in zol.texto
+    assert isinstance(zol, bot.Documento) and "No hay diferencias sin autorizar" in zol.texto
 
 
 def test_pdfdif_sin_registros_sin_permiso_y_con_google_caido(monkeypatch):
@@ -417,7 +417,7 @@ def test_texto_por_dia_y_cajero_un_bloque_por_dia_y_una_linea_por_cajero():
     assert "🗓️ <b>dom 18/10</b>\n• Ana (Colon): sobró S/ 3.00 [1 corte(s)]" in txt
     assert txt.endswith("📉 Faltantes: S/ 100.00\n📈 Sobrantes: S/ 3.00\n📊 Neto: S/ -97.00\n👥 Cajeros con diferencias: 2")
     vacio = inf.texto_dia_cajero(pd.DataFrame(columns=inf.COLUMNAS_DIA_CAJERO), "x")
-    assert "No hay diferencias pendientes" in vacio
+    assert "No hay diferencias sin autorizar" in vacio
 
 
 def test_el_pdf_incluye_la_seccion_por_dia_y_cajero():

@@ -2929,8 +2929,8 @@ with tab_cuadre:
             _listo = st.session_state.get("pdf_dif_listo")
             if _listo and _listo["clave"] == _clave_pdf:
                 st.success(
-                    f"Listo ({_listo['hora']:%H:%M}): {_listo['n']} diferencia(s) pendiente(s) en el periodo."
-                    if _listo["n"] else f"Listo ({_listo['hora']:%H:%M}): no hay diferencias pendientes en el periodo. ✅"
+                    f"Listo ({_listo['hora']:%H:%M}): {_listo['n']} diferencia(s) sin autorizar en el periodo."
+                    if _listo["n"] else f"Listo ({_listo['hora']:%H:%M}): no hay diferencias sin autorizar en el periodo. ✅"
                 )
                 st.download_button(
                     "⬇️ Descargar el PDF",
@@ -3056,7 +3056,7 @@ with tab_cuadre:
                 file_name=f"hoja_{_eleg_h.replace(' ', '_')}_{_dh:%Y%m%d}_{_hh:%Y%m%d}.pdf",
             )
 
-    _ICONO_DECISION = {sh.DEC_OBSERVACION: "👀", sh.DEC_PENDIENTE: "🟡", sh.DEC_RECHAZADA: "❌", sh.DEC_AUTORIZADA: "🔷"}
+    _ICONO_DECISION = {sh.DEC_OBSERVACION: "👀", sh.DEC_RECHAZADA: "❌", sh.DEC_AUTORIZADA: "✅"}
     tabla_decisiones = sh.lista_de_diferencias(df[df["local"].isin(locales_sel)], ajustes_df, sh.rechazadas_actuales(), desde, hasta)
     _decisiones = {(t, i): e for t, i, e in zip(tabla_decisiones["tipo"], tabla_decisiones["id_cierre"], tabla_decisiones["estado"])}
 
@@ -3064,15 +3064,15 @@ with tab_cuadre:
     def _estado_de_diferencias():
         st.subheader("⚖️ Estado de las diferencias")
         st.caption(
-            f"El mismo estado que sale en Telegram y en los PDF. Sin decidir, las de S/ {sh.MONTO_OBSERVACION:g} o más quedan "
-            "«En observación» y las menores «Pendiente». Aquí puedes decidir o corregir cualquiera."
+            "El mismo estado que sale en Telegram y en los PDF. Mientras no decidas, una diferencia está «En observación». "
+            "Aquí puedes decidir o corregir cualquiera."
         )
         if "decision_msg" in st.session_state:
             st.success(st.session_state.pop("decision_msg"))
         if tabla_decisiones.empty:
             st.caption("No hay diferencias en el rango y sucursales seleccionados.")
             return
-        ver = st.multiselect("Mostrar", sh.ESTADOS_DECISION, default=sh.ESTADOS_DECISION[:3], key="dec_filtro")
+        ver = st.multiselect("Mostrar", sh.ESTADOS_DECISION, default=sh.ESTADOS_DECISION[:2], key="dec_filtro")
         vista = tabla_decisiones[tabla_decisiones["estado"].isin(ver)]
         if vista.empty:
             st.caption("Nada con esos estados. Agrega «Autorizada» en «Mostrar» para ver las autorizadas.")
@@ -3093,7 +3093,8 @@ with tab_cuadre:
         if elegida == "—":
             return
         r = etiquetas[elegida]
-        opciones = {"✅ Autorizada": sh.DEC_AUTORIZADA, "❌ Rechazada": sh.DEC_RECHAZADA, "↩️ Sin decidir": ""}
+        opciones = {f"{_ICONO_DECISION[e]} {e}": ("" if e == sh.DEC_OBSERVACION else e)
+                    for e in (sh.DEC_AUTORIZADA, sh.DEC_RECHAZADA, sh.DEC_OBSERVACION)}
         with st.form(f"dec_form_{r.clase}_{r.id_cierre}"):
             nuevo = opciones[st.radio("Cambiar a", list(opciones), horizontal=True)]
             quien = st.text_input("Quién decide")
@@ -3101,7 +3102,7 @@ with tab_cuadre:
             guardar = st.form_submit_button("Guardar estado", type="primary")
         if not guardar:
             return
-        if (nuevo or sh.estado_decision(r.diferencia)) == r.estado:
+        if (nuevo or sh.DEC_OBSERVACION) == r.estado:
             st.info("Ya está en ese estado.")
             return
         try:

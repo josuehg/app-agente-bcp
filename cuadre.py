@@ -1108,7 +1108,7 @@ def texto_alerta_diferencia(a: dict, enlace: str = "") -> str:
             f"S/ {a['apertura']:,.2f}",
             "ℹ️ Si fue un retiro o ingreso autorizado, regístralo en Dashboard → Cuadre.",
         ]
-    lineas.append(f"{MARCA_ESTADO} {estado_decision(dif)}")
+    lineas.append(f"{MARCA_ESTADO} {DEC_OBSERVACION}")   # recien detectada: nadie la ha decidido
     if a.get("ventana"):
         lineas.append(f"⏱ Para revisar la cámara: {a['ventana']}")
     if a.get("pista"):
@@ -1794,19 +1794,16 @@ COLUMNAS_ABIERTAS = ["clase", "tipo", "id_cierre", "local", "fecha", "persona", 
 
 
 # El ESTADO de una diferencia, con las mismas palabras en la app, en Telegram y en los PDF. No se guarda: se calcula de los
-# ajustes (autorizada) y de la ultima decision de la hoja Auditoria (rechazada). Sin decision, las de MONTO_OBSERVACION o mas
-# nacen "En observación" (hay que investigarlas) y las menores "Pendiente".
-DEC_PENDIENTE, DEC_OBSERVACION, DEC_AUTORIZADA, DEC_RECHAZADA = "Pendiente", "En observación", "Autorizada", "Rechazada"
-ESTADOS_DECISION = [DEC_OBSERVACION, DEC_PENDIENTE, DEC_RECHAZADA, DEC_AUTORIZADA]
-MONTO_OBSERVACION = 40.0  # el mismo monto desde el que la politica de descuento aparta un item como "grande"
+# ajustes (autorizada) y de la ultima decision de la hoja Auditoria (rechazada). Sin decision, sea cual sea el monto, esta
+# "En observación".
+DEC_OBSERVACION, DEC_AUTORIZADA, DEC_RECHAZADA = "En observación", "Autorizada", "Rechazada"
+ESTADOS_DECISION = [DEC_OBSERVACION, DEC_RECHAZADA, DEC_AUTORIZADA]
 
 
-def estado_decision(diferencia, autorizada: bool = False, rechazada: bool = False) -> str:
+def estado_decision(autorizada: bool = False, rechazada: bool = False) -> str:
     if autorizada:
         return DEC_AUTORIZADA
-    if rechazada:
-        return DEC_RECHAZADA
-    return DEC_OBSERVACION if abs(float(diferencia)) >= MONTO_OBSERVACION else DEC_PENDIENTE
+    return DEC_RECHAZADA if rechazada else DEC_OBSERVACION
 
 
 COLUMNAS_DECISION = ["clase", "tipo", "id_cierre", "local", "fecha", "turno", "persona", "diferencia", "estado"]
@@ -1834,7 +1831,7 @@ def lista_de_diferencias(registros: pd.DataFrame, ajustes, rechazadas: set, desd
             filas.append({
                 "clase": clase, "tipo": tipo, "id_cierre": id_c, "local": f["local"], "fecha": f[col_fecha], "turno": f[col_turno],
                 "persona": f[col_persona], "diferencia": float(d),
-                "estado": estado_decision(d, bool(f["_autorizado"]), (tipo, id_c) in rechazadas),
+                "estado": estado_decision(bool(f["_autorizado"]), (tipo, id_c) in rechazadas),
             })
     if not filas:
         return pd.DataFrame(columns=COLUMNAS_DECISION)

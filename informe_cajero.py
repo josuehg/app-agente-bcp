@@ -15,7 +15,7 @@ import unicodedata
 import pandas as pd
 
 from cuadre import (
-    DEC_AUTORIZADA, DEC_OBSERVACION, DEC_PENDIENTE, DEC_RECHAZADA, UMBRAL_VERDE, calcular_cortes, calcular_saltos,
+    DEC_AUTORIZADA, DEC_OBSERVACION, DEC_RECHAZADA, UMBRAL_VERDE, calcular_cortes, calcular_saltos,
     estado_decision, marcar_autorizados,
 )
 from informe_diferencias import _soles, _t, _DIAS
@@ -25,8 +25,8 @@ COLUMNAS_HOJA = [
     "operaciones", "estado", "dif_estado", "ent_estado",
 ]
 CUADRA, SIN_CIERRE = "Cuadra", "Sin cierre"
-AUTORIZADA, PENDIENTE, OBSERVACION, RECHAZADA = DEC_AUTORIZADA, DEC_PENDIENTE, DEC_OBSERVACION, DEC_RECHAZADA
-SIN_AUTORIZAR = (RECHAZADA, OBSERVACION, PENDIENTE)  # en este orden manda en el estado del turno
+AUTORIZADA, OBSERVACION, RECHAZADA = DEC_AUTORIZADA, DEC_OBSERVACION, DEC_RECHAZADA
+SIN_AUTORIZAR = (RECHAZADA, OBSERVACION)  # en este orden manda en el estado del turno
 
 
 def _n(texto) -> str:
@@ -60,7 +60,7 @@ def buscar_cajero(texto: str, nombres) -> list[str]:
 def _estado_componente(valor, autorizado, rechazada: bool = False) -> str:
     if valor is None or pd.isna(valor) or abs(float(valor)) <= UMBRAL_VERDE:
         return ""
-    return estado_decision(valor, bool(autorizado), rechazada)
+    return estado_decision(bool(autorizado), rechazada)
 
 
 def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date,
@@ -156,7 +156,7 @@ def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.da
             "hora_apertura": str(s["hora_apertura"] or ""), "nombre_apertura": str(s["nombre_apertura"] or "").strip() or "—",
             "apertura": s["apertura"], "diferencia": float(d), "a_cargo": cierra,
             "rol": "Cerró: a su cargo" if cerro else f"Recibió la caja: a cargo de {cierra}",
-            "estado": estado_decision(d, bool(s["_autorizado"]), ("Entrega de caja", str(s.get("id_cierre", ""))) in (rechazadas or set())),
+            "estado": estado_decision(bool(s["_autorizado"]), ("Entrega de caja", str(s.get("id_cierre", ""))) in (rechazadas or set())),
         })
     if not filas:
         return vacia
@@ -234,7 +234,7 @@ def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas:
         if _detalle_estados(t):
             lineas.append(f"📌 {_detalle_estados(t)}")
     else:
-        lineas.append("✅ Sin diferencias pendientes")
+        lineas.append("✅ No hay diferencias sin autorizar")
     if t["autorizadas"]:
         lineas.append(f"🔷 Autorizadas: {t['autorizadas']}")
     if n_ent:
@@ -306,7 +306,7 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
             for h in ("Día", "Local", "Turno", "Rol", "Aper.", "Apertura S/", "Cierre", "Cierre S/", "Dif. S/", "Entrega S/", "Ops.", "Estado"):
                 fila.cell(h)
             for _, r in tabla.iterrows():
-                color_estado = {PENDIENTE: ROJO, RECHAZADA: ROJO, OBSERVACION: NARANJA, AUTORIZADA: (30, 90, 160),
+                color_estado = {RECHAZADA: ROJO, OBSERVACION: NARANJA, AUTORIZADA: (30, 90, 160),
                                 SIN_CIERRE: NARANJA}.get(r["estado"], VERDE)
                 fila = tabla_pdf.row()
                 fila.cell(f"{_DIAS[r['fecha'].weekday()]} {r['fecha']:%d/%m}")
@@ -373,7 +373,7 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                     fila.cell(_soles(r["cierre"]) if pd.notna(r["cierre"]) else "-")
                     fila.cell(_t(f"{r['fecha_apertura']:%d/%m} {r['hora_apertura']} · {r['nombre_apertura']}"))
                     fila.cell(_soles(r["apertura"]) if pd.notna(r["apertura"]) else "-")
-                    color_ent = {PENDIENTE: ROJO, RECHAZADA: ROJO, OBSERVACION: NARANJA}.get(r["estado"], (30, 90, 160))
+                    color_ent = {RECHAZADA: ROJO, OBSERVACION: NARANJA}.get(r["estado"], (30, 90, 160))
                     fila.cell(_soles(r["diferencia"], True), style=FontFace(emphasis="BOLD", color=color_ent))
                     fila.cell(_t(r["a_cargo"] + ("" if r["rol"].startswith("Cerró") else " (no es suyo)")))
                     fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=color_ent))

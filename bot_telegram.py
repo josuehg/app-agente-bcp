@@ -603,7 +603,7 @@ def decidir_boton(data, usuario: dict, autorizadores: list[str], caso: dict | No
         "detalle": "No se autoriza: se descuenta (rechazada desde Telegram)",
     }
     # las grandes no entran solas al descuento (la politica las aparta): hay que decirlo
-    grande = abs(float(caso["diferencia"])) >= sh.MONTO_OBSERVACION
+    grande = abs(float(caso["diferencia"])) >= rp.POL_GRANDE
     consecuencia = "monto grande, el descuento lo aplicas tú" if grande else "se descuenta"
     return {
         "toast": f"Rechazada: {consecuencia}.",

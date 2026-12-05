@@ -355,19 +355,20 @@ def test_el_dashboard_y_el_bot_ven_el_mismo_estado_despues_de_autorizar_desde_te
 # ---------------------------------------------------------------------
 # El estado de una diferencia (el mismo en la app, Telegram y los PDF) y como se corrige desde el Dashboard
 # ---------------------------------------------------------------------
-def test_sin_decidir_las_de_40_o_mas_quedan_en_observacion_y_lo_decidido_manda():
-    assert [sh.estado_decision(d) for d in (-39.99, 40.0, -80.0, 12.0)] == ["Pendiente", "En observación", "En observación", "Pendiente"]
-    assert sh.estado_decision(-80.0, rechazada=True) == "Rechazada"
-    assert sh.estado_decision(-80.0, autorizada=True, rechazada=True) == "Autorizada"
+def test_son_tres_estados_sin_decidir_esta_en_observacion_y_lo_decidido_manda():
+    assert sh.ESTADOS_DECISION == ["En observación", "Rechazada", "Autorizada"]
+    assert sh.estado_decision() == "En observación"
+    assert sh.estado_decision(rechazada=True) == "Rechazada"
+    assert sh.estado_decision(autorizada=True, rechazada=True) == "Autorizada"
     lista = sh.lista_de_diferencias(_registros(), None, {("Corte", "c1")}, DIA, DIA)
-    assert dict(zip(lista["tipo"], lista["estado"])) == {"Corte": "Rechazada", "Entrega de caja": "Pendiente"}
+    assert dict(zip(lista["tipo"], lista["estado"])) == {"Corte": "Rechazada", "Entrega de caja": "En observación"}
     assert sh.lista_de_diferencias(_registros(), None, set(), DIA + dt.timedelta(days=1), DIA + dt.timedelta(days=2)).empty
 
 
 def test_la_alerta_dice_su_estado_y_al_decidir_se_actualiza():
     alerta = alertas_de_registro(_registros(), "c1", 6.0)[0]
     texto = sh.texto_alerta_diferencia(alerta)
-    assert "📌 Estado: Pendiente" in texto.split("\n")
+    assert "📌 Estado: En observación" in texto.split("\n")
     assert "📌 Estado: Rechazada" in _decidir("rec|c|c1", texto=texto)["editar"]
     assert "📌 Estado: Autorizada" in _decidir("mot|0|c|c1", texto=texto)["editar"]
     grande = _decidir("rec|c|c1", caso={**_caso(), "diferencia": -80.0, "restante": -80.0})

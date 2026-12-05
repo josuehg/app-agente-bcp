@@ -134,12 +134,10 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     CLASE_CORTE,
     CLASE_ENTREGA,
     rechazadas_de,
-    DEC_PENDIENTE,
     DEC_OBSERVACION,
     DEC_AUTORIZADA,
     DEC_RECHAZADA,
     ESTADOS_DECISION,
-    MONTO_OBSERVACION,
     MARCA_ESTADO,
     estado_decision,
     lista_de_diferencias,
@@ -1746,7 +1744,7 @@ def _ajustes_del_caso(ajustes: pd.DataFrame, caso: dict) -> pd.DataFrame:
 
 def cambiar_decision(caso: dict, nuevo: str, quien: str, motivo: str, ajustes: pd.DataFrame | None = None) -> None:
     """Cambia desde el Dashboard el estado de una diferencia (`caso` viene de caso_de_diferencia). `nuevo`: DEC_AUTORIZADA,
-    DEC_RECHAZADA o "" (volver a sin decidir). Nada se borra: para deshacer una autorizacion se anota un ajuste contrario.
+    DEC_RECHAZADA o "" (volver a "En observación"). Nada se borra: para deshacer una autorizacion se anota un ajuste contrario.
     ValueError si no se puede."""
     quien, motivo = str(quien).strip(), str(motivo).strip()
     if not quien or not motivo:
