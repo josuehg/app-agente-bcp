@@ -350,3 +350,72 @@ def test_el_dashboard_y_el_bot_ven_el_mismo_estado_despues_de_autorizar_desde_te
     ajustes = _ajustes((a["local"], dt.date.fromisoformat(a["fecha"]), a["monto"], a["turno"], a["salto_id_cierre"]))
     despues = caso_de_diferencia(_registros(), ajustes, "c", "c1")
     assert despues["autorizado"] is True and despues["restante"] == 0.0
+
+
+# ---------------------------------------------------------------------
+# El estado de una diferencia (el mismo en la app, Telegram y los PDF) y como se corrige desde el Dashboard
+# ---------------------------------------------------------------------
+def test_sin_decidir_las_de_40_o_mas_quedan_en_observacion_y_lo_decidido_manda():
+    assert [sh.estado_decision(d) for d in (-39.99, 40.0, -80.0, 12.0)] == ["Pendiente", "En observación", "En observación", "Pendiente"]
+    assert sh.estado_decision(-80.0, rechazada=True) == "Rechazada"
+    assert sh.estado_decision(-80.0, autorizada=True, rechazada=True) == "Autorizada"
+    lista = sh.lista_de_diferencias(_registros(), None, {("Corte", "c1")}, DIA, DIA)
+    assert dict(zip(lista["tipo"], lista["estado"])) == {"Corte": "Rechazada", "Entrega de caja": "Pendiente"}
+    assert sh.lista_de_diferencias(_registros(), None, set(), DIA + dt.timedelta(days=1), DIA + dt.timedelta(days=2)).empty
+
+
+def test_la_alerta_dice_su_estado_y_al_decidir_se_actualiza():
+    alerta = alertas_de_registro(_registros(), "c1", 6.0)[0]
+    texto = sh.texto_alerta_diferencia(alerta)
+    assert "📌 Estado: Pendiente" in texto.split("\n")
+    assert "📌 Estado: Rechazada" in _decidir("rec|c|c1", texto=texto)["editar"]
+    assert "📌 Estado: Autorizada" in _decidir("mot|0|c|c1", texto=texto)["editar"]
+    grande = _decidir("rec|c|c1", caso={**_caso(), "diferencia": -80.0, "restante": -80.0})
+    assert "el descuento lo aplicas tú" in grande["editar"]
+
+
+class _HojaAjustes:
+    def __init__(self):
+        self.filas = []
+
+    def append_row(self, fila):
+        self.filas.append(dict(zip(sh.COLUMNAS_AJUSTES, fila)))
+
+
+def _preparar_cambio(monkeypatch):
+    hoja, auditoria, nuevos = _HojaAjustes(), [], []
+    monkeypatch.setattr(sh, "_get_or_create_worksheet", lambda *a: hoja)
+    monkeypatch.setattr(sh, "registrar_auditoria", auditoria.append)
+    monkeypatch.setattr(sh, "guardar_ajuste", lambda d: nuevos.append(d))
+    return hoja, auditoria, nuevos
+
+
+def test_corregir_una_autorizada_a_rechazada_anula_el_ajuste_sin_borrar_nada(monkeypatch):
+    hoja, auditoria, nuevos = _preparar_cambio(monkeypatch)
+    previos = _ajustes(("Colon", DIA, -20.0, "Mañana", ""))
+    caso = caso_de_diferencia(_registros(), previos, "c", "c1")
+    sh.cambiar_decision(caso, sh.DEC_RECHAZADA, "Josué", "me equivoqué", previos)
+    assert [f["monto"] for f in hoja.filas] == [20.0] and hoja.filas[0]["turno"] == "Mañana" and not nuevos
+    assert (auditoria[0]["accion"], auditoria[0]["id_cierre"]) == ("Rechazó", "c1")
+    despues = _ajustes(("Colon", DIA, -20.0, "Mañana", ""), ("Colon", DIA, hoja.filas[0]["monto"], "Mañana", ""))
+    assert caso_de_diferencia(_registros(), despues, "c", "c1")["autorizado"] is False
+
+
+def test_corregir_una_rechazada_a_autorizada_o_a_sin_decidir(monkeypatch):
+    hoja, auditoria, nuevos = _preparar_cambio(monkeypatch)
+    caso = caso_de_diferencia(_registros(), None, "e", "c1")
+    sh.cambiar_decision(caso, sh.DEC_AUTORIZADA, "Josué", "yo puse al fondo")
+    assert (nuevos[0]["monto"], nuevos[0]["salto_id_cierre"], nuevos[0]["id_caso"]) == (20.0, "c1", "c1") and not hoja.filas
+    sh.cambiar_decision(caso, "", "Josué", "revisar de nuevo")
+    assert auditoria[-1]["accion"] == "Reabrió" and not hoja.filas
+
+
+def test_no_se_cambia_sin_quien_y_motivo_ni_si_hay_repuso(monkeypatch):
+    hoja, auditoria, _ = _preparar_cambio(monkeypatch)
+    previos = _ajustes(("Colon", DIA, 20.0, "", "c1")).assign(repuso="Ana")
+    caso = caso_de_diferencia(_registros(), previos, "e", "c1")
+    with pytest.raises(ValueError, match="Repuso"):
+        sh.cambiar_decision(caso, sh.DEC_RECHAZADA, "Josué", "x", previos)
+    with pytest.raises(ValueError, match="quién decide"):
+        sh.cambiar_decision(caso, sh.DEC_RECHAZADA, "", "x", previos)
+    assert not hoja.filas and not auditoria

@@ -61,7 +61,7 @@ def test_diferencias_rojas_son_los_cortes_y_entregas_de_mas_de_un_sol():
     assert len(r) == 3 and set(r["local"]) == {"Colon"}  # Zol A cuadra: no sale
     assert list(r["tipo"]) == ["Corte", "Entrega de caja", "Corte"]
     assert list(r["diferencia"]) == [-20.0, -80.0, 3.0]
-    assert set(r["estado"]) == {"Pendiente"}
+    assert set(r["estado"]) <= {"Pendiente", "En observación"}   # sin decidir: segun el monto
     # al corte lo carga quien abrio; a la entrega, quien cerro
     assert list(r["cargo_a"]) == ["Pedro", "Pedro", "Ana"]
     assert r.loc[1, "persona"] == "Pedro → Ana"
@@ -170,7 +170,7 @@ def test_periodo_semana_son_los_ultimos_7_dias():
 def test_texto_que_acompana_al_pdf_un_dato_por_linea():
     r = inf.diferencias_rojas(_registros(), _ajustes(AJ_CORTE), None, dt.date(2026, 10, 1), dt.date(2026, 10, 31))
     assert inf.texto_resumen(r, "Mes actual · octubre 2026").split("\n") == [
-        "📄 <b>Diferencias por sucursal</b>", "📅 Mes actual · octubre 2026", "🔴 Pendientes: 2", "📉 Faltantes: S/ 80.00",
+        "📄 <b>Diferencias por sucursal</b>", "📅 Mes actual · octubre 2026", "🔴 Sin autorizar: 2 (En observación: 1)", "📉 Faltantes: S/ 80.00",
         "📈 Sobrantes: S/ 3.00", "📊 Neto: S/ -77.00", "🔷 Autorizadas: 1 (no se listan; usa /pdfdif todas)",
     ]
     assert inf.texto_resumen(r, "x", True).endswith("🔷 Autorizadas: 1 (van en el detalle)")
@@ -193,7 +193,7 @@ def test_pdfdif_manda_el_pdf_del_ciclo_en_curso_con_su_resumen(monkeypatch):
     doc = bot.procesar_mensaje(111, "/pdfdif", ["111"])  # sin periodo: el ciclo en curso (sin ciclo propio, el mes: 1 al 18 oct)
     assert isinstance(doc, bot.Documento)
     assert doc.contenido.startswith(b"%PDF") and doc.nombre == "diferencias_20261001_20261018.pdf"
-    assert "Ciclo en curso · 1 oct – 31 oct 2026" in doc.texto and "🔴 Pendientes: 3" in doc.texto
+    assert "Ciclo en curso · 1 oct – 31 oct 2026" in doc.texto and "🔴 Sin autorizar: 3" in doc.texto
     mes = bot.procesar_mensaje(111, "/pdfdif mes", ["111"])
     assert mes.nombre == "diferencias_20261001_20261018.pdf" and "Mes actual · octubre 2026" in mes.texto
     cerrado = bot.procesar_mensaje(111, "/pdfdif ciclo", ["111"])  # el ultimo ciclo YA cerrado (el de septiembre)

@@ -23,6 +23,9 @@ import pandas as pd
 from cuadre import (
     UMBRAL_VERDE,
     DIA_CORTE_CICLO,
+    DEC_OBSERVACION,
+    DEC_RECHAZADA,
+    estado_decision,
     ciclo_cerrado,
     ciclo_en_curso,
     calcular_cortes,
@@ -94,9 +97,12 @@ def _limpiar_observaciones(texto) -> str:
     return " | ".join(partes)
 
 
-def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt.date, hasta: dt.date) -> pd.DataFrame:
+def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt.date, hasta: dt.date,
+                      rechazadas: set | None = None) -> pd.DataFrame:
     """Todas las diferencias de mas de S/ UMBRAL_VERDE entre `desde` y `hasta` (cortes por la fecha del turno; entregas por la
-    fecha del Cierre), con su estado: Pendiente, Parcial (hay un ajuste pero falta explicar parte) o Autorizada."""
+    fecha del Cierre), con su estado: Autorizada, Rechazada, Parcial (hay un ajuste pero falta explicar parte), En observación
+    o Pendiente."""
+    rechazadas = rechazadas or set()
     if registros is None or registros.empty:
         return pd.DataFrame(columns=COLUMNAS_INFORME)
     reg = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
@@ -105,8 +111,9 @@ def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt
     )
     filas: list[dict] = []
 
-    def _estado(autorizado: bool, ajuste: float) -> str:
-        return ESTADO_AUTORIZADA if autorizado else (ESTADO_PARCIAL if ajuste != 0 else ESTADO_PENDIENTE)
+    def _estado(autorizado: bool, ajuste: float, diferencia: float, clave: tuple) -> str:
+        estado = estado_decision(diferencia, autorizado, clave in rechazadas)
+        return ESTADO_PARCIAL if ajuste != 0 and not autorizado and estado != DEC_RECHAZADA else estado
 
     for _, c in cortes.iterrows():
         d = c["diferencia"]
@@ -123,7 +130,7 @@ def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt
             "persona": nombre + (f" (cerró {cerro})" if cerro and cerro.lower() != nombre.lower() else ""),
             "cargo_a": nombre or "(sin nombre)",
             "detalle": f"Corte {c['corte']} · {c['hora_apertura']} a {c['hora_cierre'] or 'sin cerrar'}",
-            "diferencia": float(d), "estado": _estado(bool(c["_autorizado"]), float(c["_ajuste"])),
+            "diferencia": float(d), "estado": _estado(bool(c["_autorizado"]), float(c["_ajuste"]), d, ("Corte", str(c.get("id_cierre", "") or ""))),
             "ajuste": float(c["_ajuste"]), "restante": float(c["_restante"]), "autorizo": quien, "motivo": motivo,
             "id_cierre": str(c.get("id_cierre", "") or ""), "observaciones": _limpiar_observaciones(c.get("observaciones", "")),
         })
@@ -146,7 +153,7 @@ def diferencias_rojas(registros: pd.DataFrame, ajustes, conformidades, desde: dt
                 "tipo": "Entrega de caja", "turno": s["turno_cierre"], "persona": f"{cierra or '—'} → {abre or '—'}",
                 "cargo_a": cierra or "(sin nombre)",
                 "detalle": f"{s['tipo_salto']}: cierre {s['turno_cierre']} {s['hora_cierre']} → apertura {s['fecha_apertura']:%d/%m} {s['hora_apertura']}",
-                "diferencia": float(d), "estado": _estado(bool(s["_autorizado"]), float(s["_ajuste"])),
+                "diferencia": float(d), "estado": _estado(bool(s["_autorizado"]), float(s["_ajuste"]), d, ("Entrega de caja", str(s["id_cierre"]))),
                 "ajuste": float(s["_ajuste"]), "restante": float(s["_restante"]), "autorizo": quien, "motivo": motivo,
                 "id_cierre": str(s["id_cierre"]), "observaciones": _limpiar_observaciones(s.get("recepcion", "")),
             })
@@ -166,7 +173,7 @@ def texto_resumen(rojas: pd.DataFrame, titulo_periodo: str, incluir_autorizadas:
     lineas = ["📄 <b>Diferencias por sucursal</b>", f"📅 {titulo_periodo}"]
     if t["n"]:
         lineas += [
-            f"🔴 Pendientes: {t['n']}",
+            f"🔴 Sin autorizar: {t['n']}" + _detalle_estados(pend),
             f"📉 Faltantes: S/ {_soles(t['faltantes'])}",
             f"📈 Sobrantes: S/ {_soles(t['sobrantes'])}",
             f"📊 Neto: S/ {_soles(t['neto'], True)}",
@@ -176,6 +183,12 @@ def texto_resumen(rojas: pd.DataFrame, titulo_periodo: str, incluir_autorizadas:
     if n_aut:
         lineas.append(f"🔷 Autorizadas: {n_aut}" + (" (van en el detalle)" if incluir_autorizadas else " (no se listan; usa /pdfdif todas)"))
     return "\n".join(lineas)
+
+
+def _detalle_estados(filas: pd.DataFrame) -> str:
+    """' (En observación: 2 · Rechazada: 1)' de lo que esta sin autorizar; vacio si todo es 'Pendiente'."""
+    partes = [f"{e}: {int((filas['estado'] == e).sum())}" for e in (DEC_OBSERVACION, DEC_RECHAZADA) if (filas["estado"] == e).any()]
+    return f" ({' · '.join(partes)})" if partes else ""
 
 
 def _totales(filas: pd.DataFrame) -> dict:
@@ -346,7 +359,7 @@ def generar_pdf(rojas: pd.DataFrame, locales, desde: dt.date, hasta: dt.date, ti
     # --- cifras clave
     ancho = (297 - 20 - 3 * 4) / 4
     cifras = [
-        ("Pendientes", f"{t['n']}", ROJO if t["n"] else (30, 130, 60)),
+        ("Sin autorizar", f"{t['n']}", ROJO if t["n"] else (30, 130, 60)),
         ("Faltantes (S/)", _soles(t["faltantes"]), ROJO),
         ("Sobrantes (S/)", _soles(t["sobrantes"]), (30, 90, 160)),
         ("Neto pendiente (S/)", _soles(t["neto"], True), ROJO if t["neto"] < 0 else (30, 90, 160)),
@@ -367,6 +380,9 @@ def generar_pdf(rojas: pd.DataFrame, locales, desde: dt.date, hasta: dt.date, ti
         pdf.cell(ancho - 4, 7, _t(valor))
     pdf.set_xy(10, y0 + 18)
     pdf.set_text_color(0, 0, 0)
+    if t["n"] and _detalle_estados(pendientes):
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(0, 4, _t("De las sin autorizar" + _detalle_estados(pendientes)), new_x="LMARGIN", new_y="NEXT")
     if n_aut:
         pdf.set_font("Helvetica", "", 8)
         pdf.set_text_color(*GRIS)
@@ -490,7 +506,8 @@ def generar_pdf(rojas: pd.DataFrame, locales, desde: dt.date, hasta: dt.date, ti
                 for h in ("Fecha", "Hora", "Tipo", "Turno", "Persona", "Detalle", "Dif. (S/)", "Estado", "Conformidad", "Autorización / observaciones"):
                     fila.cell(h)
                 for _, r in g.iterrows():
-                    color_estado = {ESTADO_PENDIENTE: ROJO, ESTADO_PARCIAL: NARANJA}.get(r["estado"], (30, 90, 160))
+                    color_estado = {ESTADO_PENDIENTE: ROJO, DEC_RECHAZADA: ROJO, DEC_OBSERVACION: NARANJA,
+                                    ESTADO_PARCIAL: NARANJA}.get(r["estado"], (30, 90, 160))
                     if r["estado"] == ESTADO_AUTORIZADA:
                         extra = f"Autorizó: {r['autorizo'] or '-'}" + (f" - {r['motivo']}" if r["motivo"] else "")
                     elif r["estado"] == ESTADO_PARCIAL:

@@ -134,6 +134,15 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     CLASE_CORTE,
     CLASE_ENTREGA,
     rechazadas_de,
+    DEC_PENDIENTE,
+    DEC_OBSERVACION,
+    DEC_AUTORIZADA,
+    DEC_RECHAZADA,
+    ESTADOS_DECISION,
+    MONTO_OBSERVACION,
+    MARCA_ESTADO,
+    estado_decision,
+    lista_de_diferencias,
     caso_de_diferencia,
     diferencias_abiertas,
 )
@@ -1722,6 +1731,53 @@ def guardar_ajuste(datos: dict, origen: str = "Dashboard") -> None:
         })
     except Exception:
         pass  # la auditoria no debe impedir que el ajuste quede guardado (ya esta en la hoja Ajustes con su autor)
+
+
+def _ajustes_del_caso(ajustes: pd.DataFrame, caso: dict) -> pd.DataFrame:
+    if ajustes is None or ajustes.empty:
+        return pd.DataFrame(columns=COLUMNAS_AJUSTES)
+    donde = caso["ajuste"]
+    mismo_dia = (ajustes["local"] == caso["local"]) & (ajustes["fecha"] == caso["fecha"])
+    if donde["turno"]:
+        return ajustes[mismo_dia & (ajustes["turno"] == donde["turno"])]
+    viejo = mismo_dia & (ajustes["turno"] == "") & (ajustes["salto_id_cierre"] == "")
+    return ajustes[(ajustes["salto_id_cierre"] == donde["salto_id_cierre"]) | viejo]
+
+
+def cambiar_decision(caso: dict, nuevo: str, quien: str, motivo: str, ajustes: pd.DataFrame | None = None) -> None:
+    """Cambia desde el Dashboard el estado de una diferencia (`caso` viene de caso_de_diferencia). `nuevo`: DEC_AUTORIZADA,
+    DEC_RECHAZADA o "" (volver a sin decidir). Nada se borra: para deshacer una autorizacion se anota un ajuste contrario.
+    ValueError si no se puede."""
+    quien, motivo = str(quien).strip(), str(motivo).strip()
+    if not quien or not motivo:
+        raise ValueError("Escribe quién decide y el motivo.")
+    base = {**caso["ajuste"], "autorizado_por": quien, "repuso": "", "id_caso": caso["id_cierre"]}
+    if nuevo == DEC_AUTORIZADA:
+        if caso["autorizado"]:
+            raise ValueError("Esa diferencia ya está autorizada.")
+        guardar_ajuste({"id": nuevo_id(), "timestamp": _ahora_iso(), **base, "monto": caso["restante"], "motivo": motivo})
+        return
+    if caso["ajustado"]:
+        previos = _ajustes_del_caso(get_ajustes_df() if ajustes is None else ajustes, caso)
+        if "repuso" in previos.columns and ((previos["repuso"].astype(str) != "") & (previos["monto"] > 0)).any():
+            raise ValueError("Su ajuste tiene a alguien en «Repuso»: ponlo en «— Nadie —» antes de cambiar el estado.")
+        fila = {"id": nuevo_id(), "timestamp": _ahora_iso(), **base, "monto": -caso["ajustado"],
+                "motivo": f"Anula la autorización anterior: {motivo}"}
+        _get_or_create_worksheet(NOMBRE_HOJA_AJUSTES, COLUMNAS_AJUSTES).append_row([fila.get(c, "") for c in COLUMNAS_AJUSTES])
+        get_ajustes_df.clear()
+    registrar_auditoria({
+        "accion": ACCION_RECHAZO if nuevo == DEC_RECHAZADA else ACCION_REABRIO, "origen": "Dashboard", "quien": quien,
+        "quien_id": "", "tipo": caso["tipo"], "id_cierre": caso["id_cierre"], "local": caso["local"],
+        "fecha": caso["fecha"].isoformat(), "monto": caso["diferencia"], "detalle": motivo,
+    })
+
+
+def rechazadas_actuales() -> set:
+    """Las diferencias rechazadas hoy. Si no se puede leer la hoja, ninguna (el reporte sale igual)."""
+    try:
+        return rechazadas_de(get_auditoria_df())
+    except Exception:
+        return set()
 
 
 def actualizar_repuso_ajuste(id_ajuste: str, repuso: str) -> None:

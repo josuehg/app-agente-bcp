@@ -1080,6 +1080,9 @@ def _dia(fecha) -> str:
         return str(fecha)
 
 
+MARCA_ESTADO = "📌 Estado:"
+
+
 def texto_alerta_diferencia(a: dict, enlace: str = "") -> str:
     """Mensaje de Telegram para una alerta de alertas_de_registro(): un dato por linea."""
     dif = a["diferencia"]
@@ -1105,6 +1108,7 @@ def texto_alerta_diferencia(a: dict, enlace: str = "") -> str:
             f"S/ {a['apertura']:,.2f}",
             "ℹ️ Si fue un retiro o ingreso autorizado, regístralo en Dashboard → Cuadre.",
         ]
+    lineas.append(f"{MARCA_ESTADO} {estado_decision(dif)}")
     if a.get("ventana"):
         lineas.append(f"⏱ Para revisar la cámara: {a['ventana']}")
     if a.get("pista"):
@@ -1146,7 +1150,7 @@ def marcar_autorizados(cortes, saltos, ajustes):
     else:
         total_turno = cortes.groupby(["local", "fecha", "turno"])["diferencia"].sum().to_dict()
         llaves = list(zip(cortes["local"], cortes["fecha"], cortes["turno"]))
-        cortes["_ajuste"] = [float(por_turno.get(k, 0.0)) for k in llaves]
+        cortes["_ajuste"] = [round(float(por_turno.get(k, 0.0)), 2) for k in llaves]
         cortes["_restante"] = [float(total_turno.get(k, 0.0)) - a for k, a in zip(llaves, cortes["_ajuste"])]
         dif = cortes["diferencia"].fillna(0).abs()
         explicado = (cortes["_ajuste"] != 0) & (cortes["_restante"].abs() <= UMBRAL_VERDE)
@@ -1163,7 +1167,7 @@ def marcar_autorizados(cortes, saltos, ajustes):
             a = float(por_salto.get(s["id_cierre"], 0.0))
             if s["tipo_salto"] == "Entre días":
                 a += float(viejo.get((s["local"], s["fecha_cierre"]), 0.0))
-            ajuste.append(a)
+            ajuste.append(round(a, 2))
         saltos["_ajuste"] = ajuste
         saltos["_restante"] = saltos["diferencia"].fillna(0) - saltos["_ajuste"]
         saltos["_autorizado"] = (saltos["_ajuste"] != 0) & (saltos["_restante"].abs() <= UMBRAL_VERDE) & saltos["diferencia"].notna()
@@ -1789,6 +1793,55 @@ CLASE_CORTE, CLASE_ENTREGA = "c", "e"  # como viajan en los botones de Telegram
 COLUMNAS_ABIERTAS = ["clase", "tipo", "id_cierre", "local", "fecha", "persona", "diferencia", "momento", "detalle"]
 
 
+# El ESTADO de una diferencia, con las mismas palabras en la app, en Telegram y en los PDF. No se guarda: se calcula de los
+# ajustes (autorizada) y de la ultima decision de la hoja Auditoria (rechazada). Sin decision, las de MONTO_OBSERVACION o mas
+# nacen "En observación" (hay que investigarlas) y las menores "Pendiente".
+DEC_PENDIENTE, DEC_OBSERVACION, DEC_AUTORIZADA, DEC_RECHAZADA = "Pendiente", "En observación", "Autorizada", "Rechazada"
+ESTADOS_DECISION = [DEC_OBSERVACION, DEC_PENDIENTE, DEC_RECHAZADA, DEC_AUTORIZADA]
+MONTO_OBSERVACION = 40.0  # el mismo monto desde el que la politica de descuento aparta un item como "grande"
+
+
+def estado_decision(diferencia, autorizada: bool = False, rechazada: bool = False) -> str:
+    if autorizada:
+        return DEC_AUTORIZADA
+    if rechazada:
+        return DEC_RECHAZADA
+    return DEC_OBSERVACION if abs(float(diferencia)) >= MONTO_OBSERVACION else DEC_PENDIENTE
+
+
+COLUMNAS_DECISION = ["clase", "tipo", "id_cierre", "local", "fecha", "turno", "persona", "diferencia", "estado"]
+
+
+def lista_de_diferencias(registros: pd.DataFrame, ajustes, rechazadas: set, desde, hasta, umbral: float = UMBRAL_VERDE) -> pd.DataFrame:
+    """Todas las diferencias de mas de `umbral` entre `desde` y `hasta` (cortes por la fecha del turno; entregas por la del
+    Cierre), cada una con su estado. Mas recientes primero."""
+    if registros is None or registros.empty:
+        return pd.DataFrame(columns=COLUMNAS_DECISION)
+    reg = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
+    cortes, saltos = marcar_autorizados(calcular_cortes(reg, ["local", "fecha", "turno"]), calcular_saltos(registros), ajustes)
+    rechazadas = rechazadas or set()
+    filas = []
+    for clase, tipo, tabla, col_fecha, col_turno, col_persona in (
+        (CLASE_CORTE, "Corte", cortes, "fecha", "turno", "nombre"),
+        (CLASE_ENTREGA, "Entrega de caja", saltos, "fecha_cierre", "turno_cierre", "nombre_cierre"),
+    ):
+        if tabla is None or tabla.empty:
+            continue
+        for _, f in tabla.iterrows():
+            d, id_c = f["diferencia"], str(f.get("id_cierre", "") or "")
+            if pd.isna(d) or abs(float(d)) <= umbral or not (desde <= f[col_fecha] <= hasta):
+                continue
+            filas.append({
+                "clase": clase, "tipo": tipo, "id_cierre": id_c, "local": f["local"], "fecha": f[col_fecha], "turno": f[col_turno],
+                "persona": f[col_persona], "diferencia": float(d),
+                "estado": estado_decision(d, bool(f["_autorizado"]), (tipo, id_c) in rechazadas),
+            })
+    if not filas:
+        return pd.DataFrame(columns=COLUMNAS_DECISION)
+    salida = pd.DataFrame(filas, columns=COLUMNAS_DECISION)
+    return salida.sort_values(["fecha", "local"], ascending=[False, True], kind="stable").reset_index(drop=True)
+
+
 def rechazadas_de(auditoria) -> set:
     """Los casos (tipo, id_cierre) cuya ULTIMA decision registrada es 'Rechazó' (si despues se autorizo o reabrio, ya no)."""
     if auditoria is None or auditoria.empty:
@@ -1820,7 +1873,7 @@ def caso_de_diferencia(registros: pd.DataFrame, ajustes, clase: str, id_cierre) 
         return {
             "clase": clase, "tipo": "Corte", "id_cierre": id_cierre, "local": c["local"], "fecha": c["fecha"], "turno": c["turno"],
             "persona": c["nombre"], "diferencia": _num(c["diferencia"]), "restante": round(_num(c["_restante"]), 2),
-            "autorizado": bool(c["_autorizado"]),
+            "autorizado": bool(c["_autorizado"]), "ajustado": round(_num(c["_ajuste"]), 2),
             "ajuste": {"local": c["local"], "fecha": c["fecha"].isoformat(), "turno": c["turno"], "salto_id_cierre": ""},
         }
     if clase == CLASE_ENTREGA:
@@ -1832,6 +1885,7 @@ def caso_de_diferencia(registros: pd.DataFrame, ajustes, clase: str, id_cierre) 
             "clase": clase, "tipo": "Entrega de caja", "id_cierre": id_cierre, "local": s["local"], "fecha": s["fecha_cierre"],
             "turno": s["turno_cierre"], "persona": s["nombre_cierre"], "diferencia": _num(s["diferencia"]),
             "restante": round(_num(s["_restante"]), 2), "autorizado": bool(s["_autorizado"]),
+            "ajustado": round(_num(s["_ajuste"]), 2),
             "ajuste": {"local": s["local"], "fecha": s["fecha_cierre"].isoformat(), "turno": "", "salto_id_cierre": id_cierre},
         }
     return None

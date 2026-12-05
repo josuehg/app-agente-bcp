@@ -2816,6 +2816,10 @@ with tab_cuadre:
                     ],
                     "Diferencia (S/)": vista_tl["diferencia"],
                     "Estado": vista_tl["estado"],
+                    "Decisión": [
+                        _decisiones.get(("Corte", str(b)) if t == "Corte" else ("Entrega de caja", str(a)), "")
+                        for t, a, b in zip(vista_tl["tipo"], vista_tl["id_a"], vista_tl["id_b"])
+                    ],
                     "Observaciones": vista_tl["observaciones"],
                 }
             )
@@ -2909,7 +2913,7 @@ with tab_cuadre:
                         _conf_pdf = sh.get_conformidades_df()
                     except Exception:
                         _conf_pdf = None  # sin la hoja de conformidades igual sale el reporte
-                    _rojas_pdf = inf.diferencias_rojas(df, ajustes_df, _conf_pdf, _d_pdf, _h_pdf)
+                    _rojas_pdf = inf.diferencias_rojas(df, ajustes_df, _conf_pdf, _d_pdf, _h_pdf, sh.rechazadas_actuales())
                     _ahora_pdf = sh.ahora_local().replace(tzinfo=None)
                     st.session_state["pdf_dif_listo"] = {
                         "clave": _clave_pdf,
@@ -2958,7 +2962,7 @@ with tab_cuadre:
                     _conf_d = sh.get_conformidades_df()
                 except Exception:
                     _conf_d = None
-                _rojas_d = inf.diferencias_rojas(df, ajustes_df, _conf_d, _dd, _hd)
+                _rojas_d = inf.diferencias_rojas(df, ajustes_df, _conf_d, _dd, _hd, sh.rechazadas_actuales())
             except Exception as error:
                 st.error(f"No se pudo armar el reporte: {error}")
                 return
@@ -3008,8 +3012,9 @@ with tab_cuadre:
             if _eleg_h == "— elige —":
                 return
             try:
-                _tab_h = informe_cajero.hoja_cajero(df, ajustes_df, _eleg_h, _dh, _hh)
-                _ent_h = informe_cajero.entregas_cajero(df, ajustes_df, _eleg_h, _dh, _hh)
+                _rech_h = sh.rechazadas_actuales()
+                _tab_h = informe_cajero.hoja_cajero(df, ajustes_df, _eleg_h, _dh, _hh, _rech_h)
+                _ent_h = informe_cajero.entregas_cajero(df, ajustes_df, _eleg_h, _dh, _hh, _rech_h)
                 _pdf_h = informe_cajero.generar_hoja_pdf(_tab_h, _eleg_h, _dh, _hh, _th, sh.ahora_local().replace(tzinfo=None), _ent_h)
             except Exception as error:
                 st.error(f"No se pudo armar la hoja: {error}")
@@ -3021,7 +3026,7 @@ with tab_cuadre:
                 _k1, _k2, _k3, _k4 = st.columns(4)
                 _k1.metric("Días / turnos", f"{_t_h['dias']} / {_t_h['turnos']}")
                 _k2.metric("Operaciones", f"{_t_h['operaciones']:,}")
-                _k3.metric("Pendientes", _t_h["pendientes"], help=f"Faltantes S/ {_t_h['faltantes']:,.2f} · sobrantes S/ {_t_h['sobrantes']:,.2f}")
+                _k3.metric("Sin autorizar", _t_h["pendientes"], help=f"Faltantes S/ {_t_h['faltantes']:,.2f} · sobrantes S/ {_t_h['sobrantes']:,.2f}")
                 _k4.metric("Autorizadas", _t_h["autorizadas"])
                 _vista_h = _tab_h.drop(columns=["dif_estado", "ent_estado"]).rename(columns={
                     "fecha": "Día", "local": "Local", "turno": "Turno", "rol": "Rol", "hora_apertura": "Hora apertura",
@@ -3051,8 +3056,74 @@ with tab_cuadre:
                 file_name=f"hoja_{_eleg_h.replace(' ', '_')}_{_dh:%Y%m%d}_{_hh:%Y%m%d}.pdf",
             )
 
+    _ICONO_DECISION = {sh.DEC_OBSERVACION: "👀", sh.DEC_PENDIENTE: "🟡", sh.DEC_RECHAZADA: "❌", sh.DEC_AUTORIZADA: "🔷"}
+    tabla_decisiones = sh.lista_de_diferencias(df[df["local"].isin(locales_sel)], ajustes_df, sh.rechazadas_actuales(), desde, hasta)
+    _decisiones = {(t, i): e for t, i, e in zip(tabla_decisiones["tipo"], tabla_decisiones["id_cierre"], tabla_decisiones["estado"])}
+
+    @st.fragment
+    def _estado_de_diferencias():
+        st.subheader("⚖️ Estado de las diferencias")
+        st.caption(
+            f"El mismo estado que sale en Telegram y en los PDF. Sin decidir, las de S/ {sh.MONTO_OBSERVACION:g} o más quedan "
+            "«En observación» y las menores «Pendiente». Aquí puedes decidir o corregir cualquiera."
+        )
+        if "decision_msg" in st.session_state:
+            st.success(st.session_state.pop("decision_msg"))
+        if tabla_decisiones.empty:
+            st.caption("No hay diferencias en el rango y sucursales seleccionados.")
+            return
+        ver = st.multiselect("Mostrar", sh.ESTADOS_DECISION, default=sh.ESTADOS_DECISION[:3], key="dec_filtro")
+        vista = tabla_decisiones[tabla_decisiones["estado"].isin(ver)]
+        if vista.empty:
+            st.caption("Nada con esos estados. Agrega «Autorizada» en «Mostrar» para ver las autorizadas.")
+            return
+        st.dataframe(
+            sh.arrow_safe(pd.DataFrame({
+                "Fecha": vista["fecha"], "Sucursal": vista["local"], "Tipo": vista["tipo"], "Turno": vista["turno"],
+                "A cargo de": vista["persona"], "Diferencia (S/)": vista["diferencia"],
+                "Estado": [f"{_ICONO_DECISION[e]} {e}" for e in vista["estado"]],
+            })),
+            width="stretch", hide_index=True,
+            column_config={"Diferencia (S/)": st.column_config.NumberColumn(format="%+.2f")},
+        )
+        etiquetas = {
+            f"{r.fecha} · {r.local} · {r.persona} · {r.diferencia:+,.2f} · {r.tipo} · {r.estado}": r for r in vista.itertuples()
+        }
+        elegida = st.selectbox("Decidir o corregir una", ["—"] + list(etiquetas), key="dec_fila")
+        if elegida == "—":
+            return
+        r = etiquetas[elegida]
+        opciones = {"✅ Autorizada": sh.DEC_AUTORIZADA, "❌ Rechazada": sh.DEC_RECHAZADA, "↩️ Sin decidir": ""}
+        with st.form(f"dec_form_{r.clase}_{r.id_cierre}"):
+            nuevo = opciones[st.radio("Cambiar a", list(opciones), horizontal=True)]
+            quien = st.text_input("Quién decide")
+            motivo = st.text_input("Motivo")
+            guardar = st.form_submit_button("Guardar estado", type="primary")
+        if not guardar:
+            return
+        if (nuevo or sh.estado_decision(r.diferencia)) == r.estado:
+            st.info("Ya está en ese estado.")
+            return
+        try:
+            sh.get_ajustes_df.clear()
+            frescos = sh.get_ajustes_df()
+            caso = sh.caso_de_diferencia(df, frescos, r.clase, r.id_cierre)
+            if caso is None:
+                st.error("No encontré esa diferencia. Recarga la página.")
+                return
+            sh.cambiar_decision(caso, nuevo, quien, motivo, frescos)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except Exception:
+            st.error("No se pudo guardar (Google está ocupado). Intenta de nuevo en un momento.")
+            return
+        st.session_state["decision_msg"] = "Estado actualizado ✅"
+        st.rerun()
+
     with bloque_linea:
         _dibujar_linea_de_tiempo()
+        _estado_de_diferencias()
         _reporte_pdf_diferencias()
         _reporte_dia_cajero()
         _hoja_del_cajero()

@@ -23,12 +23,13 @@ def test_la_hoja_junta_el_corte_y_la_entrega_de_quien_abrio_y_cerro():
     r = t.iloc[0]
     assert (r["fecha"], r["local"], r["turno"], r["rol"]) == (dt.date(2026, 10, 17), "Colon", "Tarde", "Abrió y cerró")
     assert (r["apertura"], r["cierre"], r["diferencia"], r["entrega"], r["operaciones"]) == (3500.0, 3480.0, -20.0, -80.0, 30.0)
-    assert r["estado"] == ic.PENDIENTE and r["dif_estado"] == ic.PENDIENTE and r["ent_estado"] == ic.PENDIENTE
+    # sin decidir: el corte de -20 queda Pendiente y la entrega de -80 (S/ 40 o mas) En observacion, que manda en el turno
+    assert r["estado"] == ic.OBSERVACION and r["dif_estado"] == ic.PENDIENTE and r["ent_estado"] == ic.OBSERVACION
 
 
 def test_lo_autorizado_se_marca_y_lo_que_cuadra_dice_cuadra():
     t = _hoja("Pedro", ti._ajustes(ti.AJ_CORTE))                 # el corte autorizado, la entrega no
-    assert t.iloc[0]["dif_estado"] == ic.AUTORIZADA and t.iloc[0]["estado"] == ic.PENDIENTE
+    assert t.iloc[0]["dif_estado"] == ic.AUTORIZADA and t.iloc[0]["estado"] == ic.OBSERVACION
     t = _hoja("Pedro", ti._ajustes(ti.AJ_CORTE, ti.AJ_ENTREGA))
     assert t.iloc[0]["estado"] == ic.AUTORIZADA
     assert _hoja("Luis").iloc[0]["estado"] == ic.CUADRA and _hoja("Luis").iloc[0]["diferencia"] == 0.0
@@ -50,12 +51,26 @@ def test_cuando_cierra_otro_se_dice_y_la_diferencia_no_es_suya():
     assert pd.isna(rosa.iloc[0]["diferencia"]) and pd.isna(rosa.iloc[0]["operaciones"])
 
 
+def test_lo_rechazado_sale_como_rechazada_en_la_hoja_y_en_las_entregas():
+    reg = ti._registros()
+    from cuadre import calcular_cortes
+    cortes = calcular_cortes(reg[reg["fecha"] >= D1], ["local", "fecha", "turno"])
+    suyo = str(cortes[cortes["nombre"] == "Pedro"]["id_cierre"].iloc[0])
+    rech = {("Corte", suyo), ("Entrega de caja", suyo)}
+    t = ic.hoja_cajero(reg, None, "Pedro", D1, D2, rech)
+    assert (t.iloc[0]["estado"], t.iloc[0]["dif_estado"], t.iloc[0]["ent_estado"]) == (ic.RECHAZADA,) * 3
+    assert ic.totales_hoja(t)["rechazadas"] == 2
+    e = ic.entregas_cajero(reg, None, "Pedro", D1, D2, rech)
+    assert list(e["estado"]) == [ic.RECHAZADA]
+    assert ic.generar_hoja_pdf(t, "Pedro", D1, D2, "Mes", dt.datetime(2026, 10, 18), e).startswith(b"%PDF")
+
+
 def test_totales_y_texto_de_la_hoja():
     t = ic.totales_hoja(_hoja("Pedro", ti._ajustes(ti.AJ_CORTE)))
-    assert t == {"dias": 1, "turnos": 1, "operaciones": 30, "pendientes": 1, "faltantes": 80.0, "sobrantes": 0.0,
+    assert t == {"dias": 1, "turnos": 1, "operaciones": 30, "observacion": 1, "rechazadas": 0, "pendientes": 1, "faltantes": 80.0, "sobrantes": 0.0,
                  "autorizadas": 1, "monto_autorizado": -20.0}
     txt = ic.texto_hoja("Pedro", "Mes actual", _hoja("Pedro", ti._ajustes(ti.AJ_CORTE)))
-    assert "Hoja de control de caja</b> — Pedro" in txt and "🔴 Diferencias pendientes: 1" in txt and "Faltantes: S/ 80.00" in txt
+    assert "Hoja de control de caja</b> — Pedro" in txt and "🔴 Diferencias sin autorizar: 1" in txt and "Faltantes: S/ 80.00" in txt and "En observación: 1" in txt
     assert "No tiene turnos" in ic.texto_hoja("Nadie", "x", _hoja("Nadie"))
     assert "Sin diferencias pendientes" in ic.texto_hoja("Luis", "x", _hoja("Luis"))
 
@@ -112,7 +127,7 @@ def test_la_entrega_con_diferencia_sale_para_quien_cerro_y_para_quien_recibio():
     assert list(pedro.columns) == ic.COLUMNAS_ENTREGAS and len(pedro) == 1 and len(ana) == 1
     p = pedro.iloc[0]
     assert (p["fecha_cierre"], p["local"], p["nombre_cierre"], p["nombre_apertura"], p["diferencia"]) == (dt.date(2026, 10, 17), "Colon", "Pedro", "Ana", -80.0)
-    assert (p["cierre"], p["apertura"], p["a_cargo"], p["rol"], p["estado"]) == (3480.0, 3400.0, "Pedro", "Cerró: a su cargo", ic.PENDIENTE)
+    assert (p["cierre"], p["apertura"], p["a_cargo"], p["rol"], p["estado"]) == (3480.0, 3400.0, "Pedro", "Cerró: a su cargo", ic.OBSERVACION)
     assert ana.iloc[0]["rol"] == "Recibió la caja: a cargo de Pedro" and ana.iloc[0]["a_cargo"] == "Pedro"   # se le muestra, pero no es suyo
     assert _entregas("Luis").empty and _entregas("Nadie").empty
 

@@ -14,14 +14,19 @@ import unicodedata
 
 import pandas as pd
 
-from cuadre import UMBRAL_VERDE, calcular_cortes, calcular_saltos, marcar_autorizados
+from cuadre import (
+    DEC_AUTORIZADA, DEC_OBSERVACION, DEC_PENDIENTE, DEC_RECHAZADA, UMBRAL_VERDE, calcular_cortes, calcular_saltos,
+    estado_decision, marcar_autorizados,
+)
 from informe_diferencias import _soles, _t, _DIAS
 
 COLUMNAS_HOJA = [
     "fecha", "local", "turno", "rol", "hora_apertura", "apertura", "hora_cierre", "cierre", "diferencia", "entrega",
     "operaciones", "estado", "dif_estado", "ent_estado",
 ]
-CUADRA, AUTORIZADA, PENDIENTE, SIN_CIERRE = "Cuadra", "Autorizada", "Pendiente", "Sin cierre"
+CUADRA, SIN_CIERRE = "Cuadra", "Sin cierre"
+AUTORIZADA, PENDIENTE, OBSERVACION, RECHAZADA = DEC_AUTORIZADA, DEC_PENDIENTE, DEC_OBSERVACION, DEC_RECHAZADA
+SIN_AUTORIZAR = (RECHAZADA, OBSERVACION, PENDIENTE)  # en este orden manda en el estado del turno
 
 
 def _n(texto) -> str:
@@ -52,18 +57,20 @@ def buscar_cajero(texto: str, nombres) -> list[str]:
     return exactos or [x for x in nombres if q in _n(x)]
 
 
-def _estado_componente(valor, autorizado) -> str:
+def _estado_componente(valor, autorizado, rechazada: bool = False) -> str:
     if valor is None or pd.isna(valor) or abs(float(valor)) <= UMBRAL_VERDE:
         return ""
-    return AUTORIZADA if bool(autorizado) else PENDIENTE
+    return estado_decision(valor, bool(autorizado), rechazada)
 
 
-def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date) -> pd.DataFrame:
+def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date,
+                rechazadas: set | None = None) -> pd.DataFrame:
     """Una fila por turno (corte) en que `persona` abrio o cerro, entre `desde` y `hasta`, de todos los locales."""
     vacia = pd.DataFrame(columns=COLUMNAS_HOJA)
     if registros is None or registros.empty or not str(persona).strip():
         return vacia
     quien = _n(persona)
+    rechazadas = rechazadas or set()
     reg = registros[(registros["fecha"] >= desde) & (registros["fecha"] <= hasta)]
     cortes, saltos = marcar_autorizados(
         calcular_cortes(reg, ["local", "fecha", "turno"]), calcular_saltos(registros), ajustes
@@ -92,12 +99,13 @@ def hoja_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, 
         dif = float(c["diferencia"]) if abrio and con_cierre and pd.notna(c["diferencia"]) else float("nan")
         salto = salto_por_cierre.get(id_cierre) if (cerro and id_cierre) else None
         ent = float(salto["diferencia"]) if salto is not None and pd.notna(salto["diferencia"]) else float("nan")
-        dif_estado = _estado_componente(dif, c["_autorizado"])
-        ent_estado = _estado_componente(ent, salto["_autorizado"]) if salto is not None else ""
+        dif_estado = _estado_componente(dif, c["_autorizado"], ("Corte", id_cierre) in rechazadas)
+        ent_estado = (_estado_componente(ent, salto["_autorizado"], ("Entrega de caja", id_cierre) in rechazadas)
+                      if salto is not None else "")
         if not con_cierre:
             estado = SIN_CIERRE
-        elif PENDIENTE in (dif_estado, ent_estado):
-            estado = PENDIENTE
+        elif any(x in SIN_AUTORIZAR for x in (dif_estado, ent_estado)):
+            estado = next(x for x in SIN_AUTORIZAR if x in (dif_estado, ent_estado))
         elif AUTORIZADA in (dif_estado, ent_estado):
             estado = AUTORIZADA
         else:
@@ -121,7 +129,8 @@ COLUMNAS_ENTREGAS = [
 ]
 
 
-def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date) -> pd.DataFrame:
+def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.date, hasta: dt.date,
+                    rechazadas: set | None = None) -> pd.DataFrame:
     """Las ENTREGAS DE CAJA con diferencia (de mas de S/ UMBRAL_VERDE) entre el Cierre de un turno y la siguiente Apertura en las que
     `persona` cerro (le toca a ella) o abrio (recibio la caja; la diferencia es de quien cerro). Por la fecha del Cierre."""
     vacia = pd.DataFrame(columns=COLUMNAS_ENTREGAS)
@@ -147,7 +156,7 @@ def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.da
             "hora_apertura": str(s["hora_apertura"] or ""), "nombre_apertura": str(s["nombre_apertura"] or "").strip() or "—",
             "apertura": s["apertura"], "diferencia": float(d), "a_cargo": cierra,
             "rol": "Cerró: a su cargo" if cerro else f"Recibió la caja: a cargo de {cierra}",
-            "estado": AUTORIZADA if bool(s["_autorizado"]) else PENDIENTE,
+            "estado": estado_decision(d, bool(s["_autorizado"]), ("Entrega de caja", str(s.get("id_cierre", ""))) in (rechazadas or set())),
         })
     if not filas:
         return vacia
@@ -157,13 +166,15 @@ def entregas_cajero(registros: pd.DataFrame, ajustes, persona: str, desde: dt.da
 def totales_hoja(tabla: pd.DataFrame) -> dict:
     """Dias y turnos trabajados, operaciones y las diferencias de mas de S/ UMBRAL_VERDE: pendientes (faltantes y sobrantes)
     y ya autorizadas."""
-    t = {"dias": 0, "turnos": 0, "operaciones": 0, "pendientes": 0, "faltantes": 0.0, "sobrantes": 0.0, "autorizadas": 0, "monto_autorizado": 0.0}
+    t = {"dias": 0, "turnos": 0, "operaciones": 0, "observacion": 0, "rechazadas": 0, "pendientes": 0, "faltantes": 0.0, "sobrantes": 0.0, "autorizadas": 0, "monto_autorizado": 0.0}
     if tabla is None or tabla.empty:
         return t
     t["dias"], t["turnos"] = int(tabla["fecha"].nunique()), int(len(tabla))
     t["operaciones"] = int(tabla["operaciones"].fillna(0).sum())
     for valor, est in (("diferencia", "dif_estado"), ("entrega", "ent_estado")):
-        pend = tabla.loc[tabla[est] == PENDIENTE, valor]
+        pend = tabla.loc[tabla[est].isin(SIN_AUTORIZAR), valor]   # "pendientes" = todo lo que no esta autorizado
+        t["observacion"] += int((tabla[est] == OBSERVACION).sum())
+        t["rechazadas"] += int((tabla[est] == RECHAZADA).sum())
         aut = tabla.loc[tabla[est] == AUTORIZADA, valor]
         t["pendientes"] += int(len(pend))
         t["faltantes"] += float(-pend[pend < 0].sum())
@@ -171,6 +182,14 @@ def totales_hoja(tabla: pd.DataFrame) -> dict:
         t["autorizadas"] += int(len(aut))
         t["monto_autorizado"] += float(aut.sum())
     return t
+
+
+def _detalle_estados(t: dict) -> str:
+    """'En observación: 1 · Rechazadas: 2' (vacio si no hay)."""
+    partes = [f"En observación: {t['observacion']}"] if t["observacion"] else []
+    if t["rechazadas"]:
+        partes.append(f"Rechazadas: {t['rechazadas']}")
+    return " · ".join(partes)
 
 
 def lineas_resumen(tabla: pd.DataFrame, entregas: pd.DataFrame | None, resumen: dict) -> list[tuple[str, str]]:
@@ -184,7 +203,9 @@ def lineas_resumen(tabla: pd.DataFrame, entregas: pd.DataFrame | None, resumen: 
         ("Meta de operaciones cumplida", meta),
         ("Encuestas llenadas", str(resumen["encuestas"])),
         (f"Incentivo a pagar ({resumen['incentivo_desde']:%d/%m} al {resumen['incentivo_hasta']:%d/%m})", f"S/ {_soles(resumen['incentivo'])}"),
-        ("Diferencias pendientes", f"{t['pendientes']} (faltan S/ {_soles(t['faltantes'])}, sobran S/ {_soles(t['sobrantes'])})"),
+        ("Diferencias sin autorizar", f"{t['pendientes']} (faltan S/ {_soles(t['faltantes'])}, sobran S/ {_soles(t['sobrantes'])})"),
+        ("En observación", str(t["observacion"])),
+        ("Rechazadas", str(t["rechazadas"])),
         ("Diferencias autorizadas", autorizadas),
         ("Entregas de caja con diferencia", str(0 if entregas is None else len(entregas))),
         ("A favor (repuesto)", f"S/ {_soles(resumen['a_favor'])}"),
@@ -209,7 +230,9 @@ def texto_hoja(persona: str, titulo_periodo: str, tabla: pd.DataFrame, entregas:
         return "\n".join(lineas + ["ℹ️ No tiene turnos en este periodo."])
     lineas += [f"🗓️ Días trabajados: {t['dias']} · Turnos: {t['turnos']}", f"🔢 Operaciones: {t['operaciones']:,}"]
     if t["pendientes"]:
-        lineas += [f"🔴 Diferencias pendientes: {t['pendientes']}", f"📉 Faltantes: S/ {_soles(t['faltantes'])}", f"📈 Sobrantes: S/ {_soles(t['sobrantes'])}"]
+        lineas += [f"🔴 Diferencias sin autorizar: {t['pendientes']}", f"📉 Faltantes: S/ {_soles(t['faltantes'])}", f"📈 Sobrantes: S/ {_soles(t['sobrantes'])}"]
+        if _detalle_estados(t):
+            lineas.append(f"📌 {_detalle_estados(t)}")
     else:
         lineas.append("✅ Sin diferencias pendientes")
     if t["autorizadas"]:
@@ -283,7 +306,8 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
             for h in ("Día", "Local", "Turno", "Rol", "Aper.", "Apertura S/", "Cierre", "Cierre S/", "Dif. S/", "Entrega S/", "Ops.", "Estado"):
                 fila.cell(h)
             for _, r in tabla.iterrows():
-                color_estado = {PENDIENTE: ROJO, AUTORIZADA: (30, 90, 160), SIN_CIERRE: NARANJA}.get(r["estado"], VERDE)
+                color_estado = {PENDIENTE: ROJO, RECHAZADA: ROJO, OBSERVACION: NARANJA, AUTORIZADA: (30, 90, 160),
+                                SIN_CIERRE: NARANJA}.get(r["estado"], VERDE)
                 fila = tabla_pdf.row()
                 fila.cell(f"{_DIAS[r['fecha'].weekday()]} {r['fecha']:%d/%m}")
                 fila.cell(_t(r["local"]))
@@ -298,8 +322,8 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                     if pd.isna(v):
                         fila.cell("-")
                     else:
-                        marca = r[est] in (PENDIENTE, AUTORIZADA)
-                        fila.cell(_soles(v, True) + (" aut." if r[est] == AUTORIZADA else ""), style=FontFace(emphasis="BOLD" if marca else "", color=ROJO if r[est] == PENDIENTE else (0, 0, 0)))
+                        marca = r[est] in (*SIN_AUTORIZAR, AUTORIZADA)
+                        fila.cell(_soles(v, True) + (" aut." if r[est] == AUTORIZADA else ""), style=FontFace(emphasis="BOLD" if marca else "", color=ROJO if r[est] in SIN_AUTORIZAR else (0, 0, 0)))
                 fila.cell(f"{int(r['operaciones']):,}" if pd.notna(r["operaciones"]) else "-")
                 fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=color_estado))
 
@@ -308,10 +332,12 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
         pdf.set_text_color(0, 0, 0)
         linea_totales = (
             f"Días trabajados: {t['dias']}   ·   Turnos: {t['turnos']}   ·   Operaciones: {t['operaciones']:,}   ·   "
-            f"Diferencias pendientes: {t['pendientes']}"
+            f"Sin autorizar: {t['pendientes']}"
         )
         if t["pendientes"]:
             linea_totales += f" (faltantes S/ {_soles(t['faltantes'])}, sobrantes S/ {_soles(t['sobrantes'])})"
+        if _detalle_estados(t):
+            linea_totales += f"   ·   {_detalle_estados(t)}"
         linea_totales += f"   ·   Autorizadas: {t['autorizadas']}"
         pdf.cell(0, 5, _t(linea_totales), new_x="LMARGIN", new_y="NEXT")
 
@@ -347,9 +373,10 @@ def generar_hoja_pdf(tabla: pd.DataFrame, persona: str, desde: dt.date, hasta: d
                     fila.cell(_soles(r["cierre"]) if pd.notna(r["cierre"]) else "-")
                     fila.cell(_t(f"{r['fecha_apertura']:%d/%m} {r['hora_apertura']} · {r['nombre_apertura']}"))
                     fila.cell(_soles(r["apertura"]) if pd.notna(r["apertura"]) else "-")
-                    fila.cell(_soles(r["diferencia"], True), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
+                    color_ent = {PENDIENTE: ROJO, RECHAZADA: ROJO, OBSERVACION: NARANJA}.get(r["estado"], (30, 90, 160))
+                    fila.cell(_soles(r["diferencia"], True), style=FontFace(emphasis="BOLD", color=color_ent))
                     fila.cell(_t(r["a_cargo"] + ("" if r["rol"].startswith("Cerró") else " (no es suyo)")))
-                    fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=ROJO if r["estado"] == PENDIENTE else (30, 90, 160)))
+                    fila.cell(_t(r["estado"]), style=FontFace(emphasis="BOLD", color=color_ent))
 
     # --- resumen del trabajador (no se parte entre hojas)
     if resumen is not None:

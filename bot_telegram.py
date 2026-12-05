@@ -380,8 +380,9 @@ def _resumen_hoja(registros, ajustes, persona: str, desde, hasta) -> dict:
 
 
 def _documento_hoja(registros, ajustes, persona: str, desde, hasta, titulo: str, resumen: dict | None = None) -> Documento:
-    tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta)
-    entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta)
+    rechazadas = sh.rechazadas_actuales()
+    tabla = hoja.hoja_cajero(registros, ajustes, persona, desde, hasta, rechazadas)
+    entregas = hoja.entregas_cajero(registros, ajustes, persona, desde, hasta, rechazadas)
     pdf = hoja.generar_hoja_pdf(tabla, persona, desde, hasta, titulo, sh.ahora_local().replace(tzinfo=None), entregas, resumen)
     nombre_pdf = f"hoja_{rp._clave(persona).replace(' ', '_')}_{desde:%Y%m%d}_{hasta:%Y%m%d}.pdf"
     return Documento(pdf, nombre_pdf, hoja.texto_hoja(persona, titulo, tabla, entregas, resumen))
@@ -404,7 +405,7 @@ def _diferencias_por_dia(argumento: str, hoy) -> str:
     texto = " ".join(filtro)
     locales = rp.buscar_locales(texto, registros["local"].unique()) if texto else sorted(registros["local"].unique())
     desde, hasta, titulo = inf.periodo_informe(clave, hoy)
-    rojas = inf.diferencias_rojas(registros, ajustes, conformidades, desde, hasta)
+    rojas = inf.diferencias_rojas(registros, ajustes, conformidades, desde, hasta, sh.rechazadas_actuales())
     if texto and locales:
         rojas = rojas[rojas["local"].isin(locales)]
         titulo += f" · {', '.join(locales)}"
@@ -441,7 +442,8 @@ def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
     en_ciclo = clave in ("ciclo", "ciclo_actual")
     g = tuple(grupo) if grupo else cuadre.CICLO_POR_DEFECTO
     desde, hasta, titulo = inf.periodo_informe(clave, hoy, corte=g[0] if en_ciclo else None)
-    rojas = inf.diferencias_rojas(registros[registros["local"].isin(elegidos)], ajustes, conformidades, desde, hasta)
+    rojas = inf.diferencias_rojas(registros[registros["local"].isin(elegidos)], ajustes, conformidades, desde, hasta,
+                                  sh.rechazadas_actuales())
     if en_ciclo and (mapa or g != cuadre.CICLO_POR_DEFECTO) and not rojas.empty:
         rojas = rojas[rojas["cargo_a"].map(lambda p: rp.ciclo_de_persona(mapa, p) == g)]   # solo los de ese ciclo
         titulo += f" · {cuadre.etiqueta_grupo_ciclo(*g)}"
@@ -547,6 +549,11 @@ def _partes_del_boton(data) -> tuple[str, str, str, str]:
     return "", "", "", ""
 
 
+def _con_estado(texto: str, estado: str) -> str:
+    """El mensaje de la alerta con su linea de estado al dia."""
+    return "\n".join(f"{sh.MARCA_ESTADO} {estado}" if x.startswith(sh.MARCA_ESTADO) else x for x in texto.split("\n"))
+
+
 def decidir_boton(data, usuario: dict, autorizadores: list[str], caso: dict | None, rechazada: bool, texto: str, ahora) -> dict:
     """Que hacer con un boton tocado. Devuelve {toast, alerta (ventana de aviso), editar (texto nuevo o None), botones (o None),
     efectos: [('ajuste', datos) | ('auditoria', datos)]}. No escribe nada: lo hace atender_boton con lo que devuelve esto."""
@@ -568,7 +575,8 @@ def decidir_boton(data, usuario: dict, autorizadores: list[str], caso: dict | No
     if resuelta:
         if accion == "rec":
             return {"toast": "Esa diferencia ya está autorizada: no se puede rechazar desde aquí.", "alerta": True}
-        return {"toast": "Ya estaba autorizada.", "editar": base + "\n\nℹ️ Esta diferencia ya estaba autorizada.", "botones": QUITAR_BOTONES}
+        return {"toast": "Ya estaba autorizada.", "editar": _con_estado(base, sh.DEC_AUTORIZADA) + "\n\nℹ️ Esta diferencia ya estaba autorizada.",
+                "botones": QUITAR_BOTONES}
     if accion == "aut":
         return {"toast": "Elige el motivo.", "editar": base + MARCA_MOTIVO, "botones": _botones_motivos(clase, id_cierre)}
     if accion == "mot":
@@ -581,19 +589,25 @@ def decidir_boton(data, usuario: dict, autorizadores: list[str], caso: dict | No
             "autorizado_por": f"{nombre} (Telegram)", "repuso": "", "id_caso": caso["id_cierre"], "quien_id": uid,
         }
         return {
-            "toast": "Autorizada ✅", "editar": f"{base}\n\n✅ Autorizada por {nombre} · {motivo} · {hora}", "botones": QUITAR_BOTONES,
+            "toast": "Autorizada ✅", "editar": f"{_con_estado(base, sh.DEC_AUTORIZADA)}\n\n✅ Autorizada por {nombre} · {motivo} · {hora}",
+            "botones": QUITAR_BOTONES,
             "efectos": [("ajuste", ajuste)],
         }
     # accion == "rec"
     if rechazada:
-        return {"toast": "Ya estaba rechazada.", "editar": base + "\n\nℹ️ Esta diferencia ya estaba rechazada.", "botones": QUITAR_BOTONES}
+        return {"toast": "Ya estaba rechazada.", "editar": _con_estado(base, sh.DEC_RECHAZADA) + "\n\nℹ️ Esta diferencia ya estaba rechazada.",
+                "botones": QUITAR_BOTONES}
     auditoria = {
         "accion": sh.ACCION_RECHAZO, "origen": "Telegram", "quien": nombre, "quien_id": uid, "tipo": caso["tipo"],
         "id_cierre": caso["id_cierre"], "local": caso["local"], "fecha": caso["fecha"].isoformat(), "monto": caso["diferencia"],
         "detalle": "No se autoriza: se descuenta (rechazada desde Telegram)",
     }
+    # las grandes no entran solas al descuento (la politica las aparta): hay que decirlo
+    grande = abs(float(caso["diferencia"])) >= sh.MONTO_OBSERVACION
+    consecuencia = "monto grande, el descuento lo aplicas tú" if grande else "se descuenta"
     return {
-        "toast": "Rechazada: se descuenta.", "editar": f"{base}\n\n❌ Rechazada por {nombre}: se descuenta · {hora}",
+        "toast": f"Rechazada: {consecuencia}.",
+        "editar": f"{_con_estado(base, sh.DEC_RECHAZADA)}\n\n❌ Rechazada por {nombre}: {consecuencia} · {hora}",
         "botones": QUITAR_BOTONES, "efectos": [("auditoria", auditoria)],
     }
 

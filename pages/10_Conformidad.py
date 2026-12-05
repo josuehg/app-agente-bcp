@@ -75,6 +75,8 @@ ahora = sh.ahora_local().replace(tzinfo=None)
 por_responder = pend[pend["situacion"] != sh.SITUACION_RESPONDIDA]
 respondidas = pend[pend["situacion"] == sh.SITUACION_RESPONDIDA]
 
+rechazadas = sh.rechazadas_actuales()
+
 if por_responder.empty:
     st.success("Ya respondiste todas tus diferencias. ✅")
 else:
@@ -86,6 +88,7 @@ for _, r in por_responder.iterrows():
     clave = f"{r['tipo']}_{r['id_cierre']}"
     with st.container(border=True):
         st.markdown(f"**{'⏰' if vencida else '🔴'} {r['tipo']} · {r['fecha']:%d/%m} · {'Faltan' if dif < 0 else 'Sobran'} S/ {abs(dif):,.2f}**")
+        st.markdown(f"📌 Estado: **{sh.estado_decision(dif, False, (r['tipo'], str(r['id_cierre'])) in rechazadas)}**")
         st.caption(r["detalle"])
         if str(r["anotado"]).strip():
             st.text(f"📝 Lo que se anotó: {r['anotado']}")
