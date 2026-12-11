@@ -26,6 +26,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Que el celular no ofrezca traducir la app (ver no_traducir.py): traducida, el Cierre se cae con "NotFoundError ... insertBefore".
+RUN python no_traducir.py
+
 # El "secrets.toml" real NUNCA va en la imagen (ver .dockerignore). Este
 # script lo arma en el arranque a partir de una variable de entorno
 # (ver docker-entrypoint.sh).
