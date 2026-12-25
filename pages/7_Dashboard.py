@@ -12,6 +12,7 @@ nivel bancario, pero alcanza para "que no cualquiera con el link mire el
 consolidado".
 """
 
+import hashlib
 from datetime import timedelta
 
 import pandas as pd
@@ -1227,8 +1228,93 @@ with tab_incentivos:
             )
             st.dataframe(sh.arrow_safe(resumen_por_nombre), width="stretch", hide_index=True)
 
-        st.markdown("**Detalle de encuestas (ver capturas y cambiar estado):**")
-        for _, fila_encuesta in encuestas_df.sort_values("timestamp", ascending=False).iterrows():
+        # ---- Filtro y cambio de estado de varias a la vez
+        st.markdown("**Encuestas: filtra, elige varias y cambia su estado**")
+        _vistas = {
+            "✅ Por pagar (habilitadas)": pendientes_df,
+            "⏳ En espera de la nota": condicionadas_df,
+            "🚫 No se abonan": no_aprobadas_df,
+            "💵 Pagadas": pagadas_df,
+            "❌ No válidas": no_validas_df,
+            "Todas": encuestas_df,
+        }
+        _vista = st.radio("Mostrar", list(_vistas), horizontal=True, key="enc_vista")
+        _f1, _f2, _f3 = st.columns(3)
+        _f_mes = _f1.selectbox("Mes", ["Todos"] + sorted(encuestas_df["mes"].dropna().unique(), reverse=True), key="enc_f_mes")
+        _f_local = _f2.selectbox("Local", ["Todos"] + sorted(encuestas_df["local"].unique()), key="enc_f_local")
+        _f_nombre = _f3.selectbox("Trabajador", ["Todos"] + sorted(encuestas_df["nombre"].unique()), key="enc_f_nombre")
+        encuestas_vista = _vistas[_vista]
+        for _col, _valor in (("mes", _f_mes), ("local", _f_local), ("nombre", _f_nombre)):
+            if _valor != "Todos":
+                encuestas_vista = encuestas_vista[encuestas_vista[_col] == _valor]
+        encuestas_vista = encuestas_vista.sort_values("timestamp", ascending=False)
+
+        if encuestas_vista.empty:
+            st.info("No hay encuestas con ese filtro.")
+        else:
+            st.caption(
+                f"{len(encuestas_vista)} encuesta(s) · S/ {encuestas_vista['incentivo'].sum():,.2f}. Marca las filas en la "
+                "columna de la izquierda; la casilla del encabezado las marca todas."
+            )
+            _tabla_enc = encuestas_vista[["fecha", "local", "nombre", "incentivo", "medio_pago", "estado_visible"]].copy()
+            _tabla_enc["medio_pago"] = _tabla_enc["medio_pago"].replace("", "Sin definir")
+            # La seleccion son POSICIONES de fila: la clave lleva los ids mostrados para que, si la lista cambia, la
+            # seleccion anterior se descarte y no termine apuntando a otras encuestas.
+            _sel = st.dataframe(
+                sh.arrow_safe(
+                    _tabla_enc.rename(
+                        columns={"fecha": "Fecha", "local": "Local", "nombre": "Nombre", "incentivo": "S/",
+                                 "medio_pago": "Forma de pago", "estado_visible": "Estado"}
+                    )
+                ),
+                width="stretch",
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="multi-row",
+                key="enc_sel_" + hashlib.md5("|".join(encuestas_vista["id"].astype(str)).encode()).hexdigest(),
+            )
+            elegidas_df = encuestas_vista.iloc[[i for i in _sel.selection.rows if i < len(encuestas_vista)]]
+            if not elegidas_df.empty:
+                st.markdown(
+                    f"**{len(elegidas_df)} elegida(s) · S/ {elegidas_df['incentivo'].sum():,.2f}** — "
+                    + ", ".join(f"{n}: S/ {m:,.2f}" for n, m in elegidas_df.groupby("nombre")["incentivo"].sum().items())
+                )
+                _l1, _l2 = st.columns(2)
+                _lote_estado = _l1.selectbox(
+                    "Cambiar estado a", ESTADOS_PAGO_ENCUESTA, index=ESTADOS_PAGO_ENCUESTA.index("Pagada"), key="enc_lote_estado"
+                )
+                _lote_medio = _l2.selectbox(
+                    "Forma de pago", ["No cambiar"] + sh.MEDIOS_PAGO_ENCUESTA, key="enc_lote_medio"
+                )
+                # Misma regla que al cambiar una sola: no se paga sin nota Final aprobada del local en ese mes.
+                _bloqueadas = elegidas_df[
+                    (elegidas_df["estado_pago"] != "Pagada") & (elegidas_df["estado_nota"] != "Aprobado")
+                ] if _lote_estado == "Pagada" else elegidas_df.iloc[0:0]
+                if not _bloqueadas.empty:
+                    st.error(
+                        f"{len(_bloqueadas)} de las elegidas no se pueden pagar porque su local no tiene nota Final aprobada "
+                        f"ese mes (mínimo {sh.UMBRAL_NOTA_LOCAL}): "
+                        + ", ".join(sorted({f"{r['local']} {r['mes']}" for _, r in _bloqueadas.iterrows()}))
+                        + ". Quítalas de la selección."
+                    )
+                if st.button(
+                    f"Cambiar {len(elegidas_df)} a «{_lote_estado}»", type="primary",
+                    disabled=not _bloqueadas.empty, key="enc_lote_guardar",
+                ):
+                    try:
+                        _n = sh.actualizar_encuestas(
+                            elegidas_df["id"].tolist(),
+                            estado_pago=_lote_estado,
+                            medio_pago=None if _lote_medio == "No cambiar" else _lote_medio,
+                        )
+                    except Exception as error:
+                        st.error(f"No se pudo confirmar el cambio: {error} Toca «🔄 Actualizar datos» y revisa.")
+                    else:
+                        st.session_state["msg_enc_guardada"] = f"{_n} encuesta(s) guardadas como «{_lote_estado}»."
+                        st.rerun()
+
+        st.markdown("**Detalle de esas encuestas (ver capturas y corregir una por una):**")
+        for _, fila_encuesta in encuestas_vista.iterrows():
             _sube = fila_encuesta["timestamp"]
             _otro_mes = pd.notna(_sube) and (_sube.year, _sube.month) != (
                 fila_encuesta["fecha"].year, fila_encuesta["fecha"].month

@@ -1647,6 +1647,32 @@ def actualizar_encuesta(
         get_encuestas_df.clear()
 
 
+def actualizar_encuestas(ids: list[str], estado_pago: str | None = None, medio_pago: str | None = None) -> int:
+    """Cambia el estado de pago y/o la forma de pago de VARIAS encuestas en una sola operacion (una lectura de ids,
+    una escritura y una relectura), para no agotar el cupo de Google. Si falta alguna fila no escribe NINGUNA.
+    Devuelve cuantas encuestas cambio."""
+    ids = list(dict.fromkeys(str(i).strip() for i in ids))
+    valores = [(c, v) for c, v in (("estado_pago", estado_pago), ("medio_pago", medio_pago)) if v is not None]
+    if not ids or not valores:
+        return 0
+    ws = _get_or_create_worksheet(NOMBRE_HOJA_ENCUESTAS, COLUMNAS_ENCUESTAS)
+    filas = {}
+    for numero, valor in enumerate(ws.col_values(COLUMNAS_ENCUESTAS.index("id") + 1), start=1):
+        filas.setdefault(str(valor).strip(), numero)
+    faltan = [i for i in ids if not i or i not in filas]
+    if faltan:
+        raise ValueError(f"{len(faltan)} encuesta(s) ya no están en la hoja (¿se borró la fila?). No se cambió ninguna.")
+    cambios = [
+        {"range": gspread.utils.rowcol_to_a1(filas[i], COLUMNAS_ENCUESTAS.index(columna) + 1), "values": [[valor]]}
+        for i in ids for columna, valor in valores
+    ]
+    try:
+        _escribir_y_confirmar(ws, cambios)
+    finally:
+        get_encuestas_df.clear()  # aunque falle la confirmacion: que la pantalla muestre lo que quedo en la hoja
+    return len(ids)
+
+
 def actualizar_estado_pago(id_encuesta: str, nuevo_estado: str) -> None:
     """Cambia el estado de pago ('Pendiente' / 'Pagada') de UNA encuesta."""
     actualizar_encuesta(id_encuesta, estado_pago=nuevo_estado)
