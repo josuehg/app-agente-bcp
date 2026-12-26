@@ -109,7 +109,7 @@ def test_el_aviso_solo_sale_si_no_esta_completa(monkeypatch):
     sh._avisar_emergencia({**base, "emergencia_contada": "", "emergencia_debe": ""})
     assert enviados == []
     sh._avisar_emergencia({**base, "emergencia_contada": 800, "emergencia_detalle": "vuelto <x>"})
-    assert "FALTAN S/ 200.00" in enviados[0] and "&lt;x&gt;" in enviados[0]
+    assert "FALTAN S/ 200.00" in enviados[0] and "<b>" not in enviados[0]  # se manda como texto simple
 
 
 def _resumen():

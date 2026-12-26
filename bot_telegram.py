@@ -478,7 +478,7 @@ def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bo
         if str(chat_id) in autorizados:
             extra = "\nEste chat sí está autorizado para recibir alertas y usar los comandos."
             if usuario_id is not None and str(usuario_id) in sh.telegram_autorizadores():
-                extra += "\n✅ Tú puedes autorizar y rechazar diferencias con los botones de las alertas."
+                extra += "\n✅ Tú puedes autorizar y rechazar diferencias, y tomar o rechazar solicitudes e incidencias, con los botones de las alertas."
             return base + extra
         return base + "\nPásaselo al administrador para que lo agregue y puedas usar el bot."
     try:
@@ -620,9 +620,127 @@ def _ejecutar_efectos(efectos: list, ahora) -> None:
             sh.registrar_auditoria(datos)
 
 
+# ---------------------------------------------------------------------
+# Botones de una SOLICITUD de dinero o de una INCIDENCIA nueva: Tomar / Rechazar (mismas personas que las diferencias)
+#   🙋 Tomar    -> incidencia: pasa a "En gestión". Solicitud: queda anotado quien la atiende, pero sigue "Solicitada": pasar a
+#                  "En proceso" exige verificar en camara, y eso se hace en el Dashboard.
+#   ❌ Rechazar -> pregunta el motivo y la cancela; el local ve el motivo en la app.
+# ---------------------------------------------------------------------
+MARCA_RECHAZO = "\n\n¿Por qué la rechazas?"
+MARCA_PEDIDO = "\n\n👉 "
+MOTIVOS_RECHAZO = {
+    sh.CLASE_SOLICITUD: ["Ya se atendió", "Por ahora no hay disponible", "Monto o datos incorrectos: vuelve a pedirla", "No corresponde"],
+    sh.CLASE_INCIDENCIA: ["Ya se solucionó", "Reporte repetido", "Faltan datos: vuelve a reportarla", "No corresponde"],
+}
+
+
+def _partes_de_pedido(data) -> tuple[str, str, str, str]:
+    """(accion, indice del motivo, clase, id) de un boton de solicitud o incidencia; vacios si no lo es."""
+    p = str(data or "").split("|")
+    if p[0] == "mnp" and len(p) == 4 and p[2] in MOTIVOS_RECHAZO:
+        return p[0], p[1], p[2], p[3]
+    if p[0] in ("tom", "nop", "vol") and len(p) == 3 and p[1] in MOTIVOS_RECHAZO:
+        return p[0], "", p[1], p[2]
+    return "", "", "", ""
+
+
+def decidir_pedido(data, usuario: dict, autorizadores: list[str], fila: dict | None, texto: str, ahora) -> dict:
+    """Que hacer con un boton de solicitud o incidencia. `fila`: como esta AHORA en la hoja. No escribe nada: devuelve lo mismo
+    que decidir_boton, con 'efecto' = ('tomar', quien) | ('rechazar', quien, motivo)."""
+    accion, indice, clase, id_ = _partes_de_pedido(data)
+    if str(usuario.get("id", "")) not in autorizadores:
+        return {"toast": "No tienes permiso para atender esto. Escribe /id y pásale tu id de usuario al administrador.", "alerta": True}
+    if fila is None:
+        return {"toast": "No lo encontré en la hoja (¿se borró la fila?).", "alerta": True}
+    es_sol = clase == sh.CLASE_SOLICITUD
+    base = str(texto or "").split(MARCA_RECHAZO)[0].split(MARCA_PEDIDO)[0]
+    quien, hora = _nombre_de(usuario), f"{ahora:%d/%m %H:%M}"
+    estado = str(fila["estado"]).strip()
+    tomo = str(fila.get("tomada_por" if es_sol else "gestionado_por", "") or "").strip()
+    abierta = estado in (("Solicitada",) if es_sol else ("Reportada", "En gestión"))
+    con_nota = lambda nota: base + MARCA_PEDIDO + nota  # noqa: E731
+    if not abierta:
+        return {"toast": f"Ya está «{estado}»: no se cambió nada.", "alerta": True, "editar": con_nota(f"Estado: {estado}"),
+                "botones": QUITAR_BOTONES}
+    ya_tomada = bool(tomo) if es_sol else estado == "En gestión"
+    if accion == "vol" or (accion == "tom" and ya_tomada):
+        return {
+            "toast": "Cancelado." if accion == "vol" else f"Ya la tomó {tomo or 'otra persona'}.", "alerta": accion == "tom",
+            "editar": con_nota(f"La atiende {tomo or 'administración'}") if ya_tomada else base,
+            "botones": sh.botones_de_pedido(clase, id_, tomar=not ya_tomada),
+        }
+    if accion == "tom":
+        falta = "\nFalta verificar en cámara y completarla en Dashboard → 📨 Solicitudes." if es_sol else ""
+        return {"toast": "La tomaste ✅", "editar": con_nota(f"La atiende {quien} · {hora}{falta}"),
+                "botones": sh.botones_de_pedido(clase, id_, tomar=False), "efecto": ("tomar", quien)}
+    motivos = MOTIVOS_RECHAZO[clase]
+    if accion == "nop":
+        filas = [[{"text": m, "callback_data": f"mnp|{n}|{clase}|{id_}"}] for n, m in enumerate(motivos)]
+        filas.append([{"text": "↩️ Volver", "callback_data": f"vol|{clase}|{id_}"}])
+        return {"toast": "Elige el motivo.", "editar": base + MARCA_RECHAZO, "botones": {"inline_keyboard": filas}}
+    if not indice.isdigit() or int(indice) >= len(motivos):
+        return {"toast": "Ese motivo ya no es válido.", "alerta": True}
+    motivo = motivos[int(indice)]
+    return {"toast": "Rechazada.", "editar": con_nota(f"❌ Rechazada por {quien}: {motivo} · {hora}"), "botones": QUITAR_BOTONES,
+            "efecto": ("rechazar", quien, motivo)}
+
+
+def _aplicar_pedido(clase: str, id_: str, efecto: tuple) -> None:
+    accion, quien = efecto[0], f"{efecto[1]} (Telegram)"
+    if clase == sh.CLASE_SOLICITUD:
+        if accion == "tomar":
+            sh.solicitud_tomar(id_, quien)
+        else:
+            sh.solicitud_cancelada(id_, f"Rechazada por {quien}: {efecto[2]}")
+    elif accion == "tomar":
+        sh.incidencia_tomar(id_, quien)
+    else:
+        sh.incidencia_cancelar(id_, quien, f"Rechazada: {efecto[2]}", por_local=False)
+
+
+def atender_pedido(token: str, cq: dict) -> None:
+    """Un boton tocado en el aviso de una solicitud o de una incidencia."""
+    usuario, mensaje = cq.get("from") or {}, cq.get("message") or {}
+    _, _, clase, id_ = _partes_de_pedido(cq.get("data"))
+    autorizadores = sh.telegram_autorizadores()
+
+    def responder(texto: str, alerta: bool = False) -> None:
+        llamar(token, "answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": texto, "show_alert": "true" if alerta else "false"})
+
+    fila = None
+    if str(usuario.get("id", "")) in autorizadores:
+        try:  # siempre se mira como esta AHORA: otra persona pudo haberla atendido
+            lector = sh.get_solicitudes_df if clase == sh.CLASE_SOLICITUD else sh.get_incidencias_df
+            lector.clear()
+            df = lector()
+            propias = df[df["id"].astype(str) == id_] if not df.empty else df
+            fila = None if propias.empty else propias.iloc[0].to_dict()
+        except Exception as e:
+            log(f"boton de pedido: no pude leer los datos ({type(e).__name__}: {e})")
+            responder("No pude leer los datos (Google está ocupado). Intenta de nuevo en un momento.", True)
+            return
+    r = decidir_pedido(cq.get("data"), usuario, autorizadores, fila, mensaje.get("text", ""), sh.ahora_local().replace(tzinfo=None))
+    if r.get("efecto"):
+        try:
+            _aplicar_pedido(clase, id_, r["efecto"])
+        except Exception as e:
+            log(f"boton de pedido: no pude guardar ({type(e).__name__}: {e})")
+            responder("No se pudo guardar (Google está ocupado). Intenta de nuevo en un momento.", True)
+            return
+        log(f"pedido {clase} {id_}: {r['efecto'][0]} por {_nombre_de(usuario)} ({usuario.get('id')})")
+    responder(r["toast"], bool(r.get("alerta")))
+    chat_id, mensaje_id = (mensaje.get("chat") or {}).get("id"), mensaje.get("message_id")
+    if r.get("editar") is not None and chat_id is not None and mensaje_id is not None:
+        llamar(token, "editMessageText", {"chat_id": chat_id, "message_id": mensaje_id, "text": r["editar"],
+                                          "reply_markup": json.dumps(r["botones"])})
+
+
 def atender_boton(token: str, update: dict) -> None:
     """Un boton tocado en una alerta (update de tipo callback_query)."""
     cq = update.get("callback_query") or {}
+    if _partes_de_pedido(cq.get("data"))[0]:
+        atender_pedido(token, cq)
+        return
     usuario = cq.get("from") or {}
     mensaje = cq.get("message") or {}
     chat_id, mensaje_id = (mensaje.get("chat") or {}).get("id"), mensaje.get("message_id")

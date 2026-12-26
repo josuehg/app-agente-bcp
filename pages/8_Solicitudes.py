@@ -79,7 +79,10 @@ if not propias.empty:
                 f"Pedida por {s['solicitado_por']} · {s['timestamp']:%d/%m %H:%M} "
                 f"(hace {sh.texto_espera(sh.minutos_entre(s['timestamp'], sh.ahora_local().replace(tzinfo=None)))})"
             )
-            st.markdown(MENSAJE_ESTADO.get(s["estado"], s["estado"]))
+            if s["estado"] == "Solicitada" and str(s["tomada_por"]).strip():
+                st.markdown(f"🙋 **La está atendiendo {str(s['tomada_por']).replace(' (Telegram)', '')}.**")
+            else:
+                st.markdown(MENSAJE_ESTADO.get(s["estado"], s["estado"]))
             if s["estado"] == "Solicitada":
                 if st.button("Cancelar esta solicitud", key=f"sol_cancel_{s['id']}"):
                     try:
@@ -204,6 +207,7 @@ if _lectura_ok and not solicitudes_df.empty:
                 "Tipo": cerradas["tipo"],
                 "Monto (S/)": cerradas["monto"],
                 "Estado": cerradas["estado"],
+                "Respuesta": cerradas["observaciones_admin"],
                 "Tiempo": [
                     sh.texto_espera(sh.minutos_entre(a, b)) if e == "Completada" else ""
                     for a, b, e in zip(cerradas["timestamp"], cerradas["ts_completado"], cerradas["estado"])

@@ -23,7 +23,6 @@ import hmac
 import io
 import json
 import os
-import html
 import threading
 import time
 import urllib.error
@@ -165,6 +164,7 @@ NOMBRE_HOJA_REGISTROS = "Registros"
 # unico que tarda hasta 10 minutos en verse (o nada, con el boton «Actualizar datos» del Dashboard) es lo que se edite a mano en el Google Sheet. Menos lecturas =
 # paginas mas rapidas y menos riesgo de pasar el limite de Google (60 lecturas por minuto).
 TTL_DATOS = 600
+TTL_PEDIDOS = 60  # solicitudes e incidencias: tambien cambian desde Telegram (otro proceso), asi que se releen antes
 NOMBRE_HOJA_CONFIG = "Config"
 
 # ---------------------------------------------------------------------
@@ -1175,12 +1175,11 @@ def _avisar_emergencia(datos: dict) -> None:
     token, chats = _secreto("telegram_token", "TELEGRAM_BOT_TOKEN"), telegram_chat_ids()
     if not dif or not token or not chats:
         return
-    esc = lambda x: html.escape(str(x), quote=False)  # noqa: E731
     texto = (
-        f"🧰 <b>Caja de emergencia: {'FALTAN' if dif < 0 else 'sobran'} S/ {abs(dif):,.2f}</b>\n"
-        f"🏪 {esc(datos['local'])} · {esc(datos['tipo'])} {esc(datos['turno'])}\n👤 {esc(datos['nombre'])}\n"
+        f"🧰 Caja de emergencia: {'FALTAN' if dif < 0 else 'sobran'} S/ {abs(dif):,.2f}\n"
+        f"🏪 {datos['local']} · {datos['tipo']} {datos['turno']}\n👤 {datos['nombre']}\n"
         f"Debe haber S/ {float(datos['emergencia_debe']):,.2f} y contó S/ {float(datos['emergencia_contada']):,.2f}\n"
-        f"📝 {esc(datos.get('emergencia_detalle', ''))}"
+        f"📝 {datos.get('emergencia_detalle', '')}"
     )
     threading.Thread(target=_enviar_a_todos, args=(token, chats, texto), daemon=True).start()
 
@@ -1978,6 +1977,9 @@ COLUMNAS_SOLICITUDES = [
     "ts_completado",  # cierre (completada o cancelada)
     "observaciones_admin",
     "ultimo_aviso",  # ultimo recordatorio que mando el bot (cada 24 h sin cambiar de estado)
+    # Quien dijo desde Telegram que la atiende. NO cambia el estado: "En proceso" exige haber verificado en camara.
+    "tomada_por",
+    "ts_tomada",
 ]
 
 
@@ -2031,6 +2033,22 @@ def botones_de_diferencia(alerta: dict) -> dict | None:
     ]]}
 
 
+CLASE_SOLICITUD, CLASE_INCIDENCIA = "s", "i"
+
+
+def botones_de_pedido(clase: str, id_: str, tomar: bool = True) -> dict:
+    """Los botones Tomar / Rechazar del aviso de una solicitud o de una incidencia."""
+    fila = [{"text": "🙋 Tomar", "callback_data": f"tom|{clase}|{id_}"}] if tomar else []
+    return {"inline_keyboard": [fila + [{"text": "❌ Rechazar", "callback_data": f"nop|{clase}|{id_}"}]]}
+
+
+def _notificar_pedido(texto: str, clase: str, id_: str) -> bool:
+    """El aviso de una solicitud o incidencia nueva; con botones solo si hay personas autorizadas a usarlos."""
+    if not telegram_autorizadores():
+        return notificar_telegram(texto)
+    return notificar_telegram(texto, botones_de_pedido(clase, id_))
+
+
 def telegram_configurado() -> bool:
     return bool(_secreto("telegram_token", "TELEGRAM_BOT_TOKEN") and telegram_chat_ids())
 
@@ -2057,21 +2075,21 @@ def _enviar_a_todos(token: str, chats: list[str], texto: str, botones: dict | No
     return llegaron, fallaron
 
 
-def notificar_telegram_detalle(texto: str) -> tuple[list[str], list[str]]:
+def notificar_telegram_detalle(texto: str, botones: dict | None = None) -> tuple[list[str], list[str]]:
     """Como notificar_telegram, pero dice a quienes llego y a quienes no. NUNCA lanza error
     ni muestra el token."""
     token = _secreto("telegram_token", "TELEGRAM_BOT_TOKEN")
     chats = telegram_chat_ids()
     if not token or not chats:
         return [], list(chats)
-    return _enviar_a_todos(token, chats, texto)
+    return _enviar_a_todos(token, chats, texto, botones)
 
 
-def notificar_telegram(texto: str) -> bool:
+def notificar_telegram(texto: str, botones: dict | None = None) -> bool:
     """Manda un mensaje a los chats de administracion. True si llego a por lo menos uno.
     NUNCA lanza error ni muestra el detalle (la URL lleva el token): si falla, el registro
     o la solicitud igual quedan guardados y solo se avisa que no hubo alerta."""
-    return bool(notificar_telegram_detalle(texto)[0])
+    return bool(notificar_telegram_detalle(texto, botones)[0])
 
 
 def notificar_telegram_en_segundo_plano(texto: str) -> None:
@@ -2275,18 +2293,18 @@ def guardar_solicitud(datos: dict) -> bool:
     }
     ws.append_row([fila.get(col, "") for col in COLUMNAS_SOLICITUDES])
     get_solicitudes_df.clear()
-    return notificar_telegram(_texto_alerta_solicitud(fila, previas))
+    return _notificar_pedido(_texto_alerta_solicitud(fila, previas), CLASE_SOLICITUD, fila["id"])
 
 
-@st.cache_data(ttl=TTL_DATOS, show_spinner=False)
+@st.cache_data(ttl=TTL_PEDIDOS, show_spinner=False)
 def get_solicitudes_df() -> pd.DataFrame:
     ws = _get_or_create_worksheet(NOMBRE_HOJA_SOLICITUDES, COLUMNAS_SOLICITUDES)
     registros = ws.get_all_records(numericise_ignore=["all"])
     df = pd.DataFrame(registros, columns=COLUMNAS_SOLICITUDES)
     if df.empty:
         return df
-    df = _texto_seguro(df, {"timestamp", "ts_proceso", "ts_completado", "ultimo_aviso", "monto"})
-    for col in ("timestamp", "ts_proceso", "ts_completado", "ultimo_aviso"):
+    df = _texto_seguro(df, {"timestamp", "ts_proceso", "ts_completado", "ultimo_aviso", "ts_tomada", "monto"})
+    for col in ("timestamp", "ts_proceso", "ts_completado", "ultimo_aviso", "ts_tomada"):
         df[col] = pd.to_datetime(df[col], errors="coerce")
     df["monto"] = pd.to_numeric(df["monto"], errors="coerce").fillna(0)
     for col in ("local", "estado", "tipo"):
@@ -2323,6 +2341,11 @@ def avisar_cambios_de_estado() -> bool:
 def solicitud_avisada(id_solicitud: str) -> None:
     """El bot ya mando el recordatorio: se anota para no repetirlo antes de 24 h."""
     actualizar_solicitud(id_solicitud, ultimo_aviso=_ahora_iso())
+
+
+def solicitud_tomar(id_solicitud: str, quien: str) -> None:
+    """Alguien de administracion dice que la atiende. Sigue 'Solicitada' hasta verificar en camara (Dashboard)."""
+    actualizar_solicitud(id_solicitud, tomada_por=quien.strip(), ts_tomada=_ahora_iso())
 
 
 def solicitud_en_proceso(id_solicitud: str, personal_confianza: str) -> None:
@@ -2418,10 +2441,10 @@ def guardar_incidencia(datos: dict) -> bool:
     fila["bitacora"] = agregar_bitacora("", ahora, datos["reportado_por"], "Reportó la incidencia")
     ws.append_row([str(fila.get(c, "")) for c in COLUMNAS_INCIDENCIAS])
     get_incidencias_df.clear()
-    return notificar_telegram(texto_alerta_incidencia(fila, previas, _enlace_dashboard()))
+    return _notificar_pedido(texto_alerta_incidencia(fila, previas, _enlace_dashboard()), CLASE_INCIDENCIA, fila["id"])
 
 
-@st.cache_data(ttl=TTL_DATOS, show_spinner=False)
+@st.cache_data(ttl=TTL_PEDIDOS, show_spinner=False)
 def get_incidencias_df() -> pd.DataFrame:
     ws = _get_or_create_worksheet(NOMBRE_HOJA_INCIDENCIAS, COLUMNAS_INCIDENCIAS)
     df = pd.DataFrame(ws.get_all_records(numericise_ignore=["all"]), columns=COLUMNAS_INCIDENCIAS)

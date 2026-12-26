@@ -256,6 +256,7 @@ if _lectura_ok and not incidencias_df.empty:
                 "Tipo": cerrados["tipo"],
                 "Gravedad": cerrados["gravedad"],
                 "Estado": cerrados["estado"],
+                "Última novedad": [(sh.lineas_bitacora(b) or [""])[-1] for b in cerrados["bitacora"]],
                 "Duración": [
                     sh.texto_espera(sh.minutos_entre(a, b)) if e == "Confirmada" else ""
                     for a, b, e in zip(cerrados["timestamp"], cerrados["ts_cierre"], cerrados["estado"])

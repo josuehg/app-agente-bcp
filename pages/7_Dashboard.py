@@ -386,6 +386,8 @@ with tab_solicitudes:
                     f"hace {sh.texto_espera(sh.minutos_entre(s['timestamp'], _ahora_sol))}"
                     + (f" · Nota: {s['nota']}" if str(s["nota"]).strip() else "")
                 )
+                if s["estado"] == "Solicitada" and str(s["tomada_por"]).strip():
+                    st.info(f"🙋 La atiende **{s['tomada_por']}**. Falta verificar en cámara.")
                 try:
                     if s["estado"] == "Solicitada":
                         with st.form(f"sol_paso1_{s['id']}"):
