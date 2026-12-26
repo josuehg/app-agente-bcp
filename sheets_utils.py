@@ -1103,13 +1103,21 @@ COLUMNAS_PERSONAL = ["nombre", "local", "alias", "activo", "dia_corte", "dia_pag
 # dia_corte / dia_pago (opcionales): el ciclo de descuentos de esa persona. Vacios = fin de mes y 1 (ver cuadre.normalizar_ciclo).
 
 
-def guardar_persona(datos: dict) -> None:
+def guardar_persona(datos: dict) -> int:
+    """Agrega a una persona y RELEE la hoja para confirmar que quedo. Devuelve el numero de su fila; si no la encuentra
+    LANZA un error (nunca un 'agregada' falso)."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_PERSONAL, COLUMNAS_PERSONAL)
-    ws.append_row([datos.get(col, "") for col in COLUMNAS_PERSONAL])
+    # table_range: que Google la ponga al final de la tabla que empieza en A1, aunque haya algo suelto en otra parte.
+    ws.append_row([datos.get(col, "") for col in COLUMNAS_PERSONAL], table_range="A1")
     get_personal_df.clear()
     get_registros_df.clear()
     get_ajustes_df.clear()
     get_encuestas_df.clear()
+    buscada = [str(datos.get(col, "")).strip() for col in ("nombre", "local")]
+    for numero, fila in reversed(list(enumerate(ws.get_all_values(), start=1))):
+        if [c.strip() for c in (fila + ["", ""])[:2]] == buscada:
+            return numero
+    raise RuntimeError("Google recibió el pedido, pero la persona no aparece en la hoja Personal.")
 
 
 def eliminar_persona(nombre_orig: str, local_orig: str) -> None:

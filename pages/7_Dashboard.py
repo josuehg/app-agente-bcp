@@ -1755,6 +1755,8 @@ with tab_personal:
                 st.rerun()
 
     st.markdown("**Agregar persona**")
+    if "msg_persona" in st.session_state:
+        st.success(st.session_state.pop("msg_persona"))
     with st.form("form_persona", clear_on_submit=True):
         c1, c2 = st.columns(2)
         oficiales_existentes = sorted(set(personal_df["nombre"])) if not personal_df.empty else []
@@ -1785,16 +1787,26 @@ with tab_personal:
             ):
                 st.error("Esa persona ya está cargada en ese local.")
             else:
-                sh.guardar_persona(
-                    {
-                        "nombre": nombre_oficial.strip(),
-                        "local": local_habitual,
-                        "alias": "|".join(alias_sel),
-                        "activo": "Sí" if activa else "No",
-                    }
-                )
-                st.success("Persona agregada.")
-                st.rerun()
+                try:
+                    _fila_nueva = sh.guardar_persona(
+                        {
+                            "nombre": nombre_oficial.strip(),
+                            "local": local_habitual,
+                            "alias": "|".join(alias_sel),
+                            "activo": "Sí" if activa else "No",
+                        }
+                    )
+                except Exception as error:
+                    st.error(
+                        f"No se pudo confirmar que {nombre_oficial.strip()} ({local_habitual}) quedó guardado: {error} "
+                        "Toca «🔄 Actualizar datos» y búscalo en la tabla antes de agregarlo otra vez."
+                    )
+                else:
+                    st.session_state["msg_persona"] = (
+                        f"✅ {nombre_oficial.strip()} quedó guardado en {local_habitual} "
+                        f"(fila {_fila_nueva} de la hoja Personal)."
+                    )
+                    st.rerun()
 
     if not personal_df.empty:
         st.markdown("**Editar persona**")
