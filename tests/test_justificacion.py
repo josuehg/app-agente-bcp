@@ -113,6 +113,7 @@ def _preparar(monkeypatch, filas):
     monkeypatch.setattr(sh, "_leer_registros_crudos", lambda: filas)
     monkeypatch.setattr(sh, "_get_or_create_worksheet", lambda *a, **k: ws)
     monkeypatch.setattr(sh, "nombre_oficial", lambda n, l: n)
+    monkeypatch.setattr(sh, "get_caja_emergencia", lambda local: 0.0)  # este local no maneja caja de emergencia
     monkeypatch.setattr(sh, "get_registros_df", _Recuerdo())
     monkeypatch.setattr(sh, "estado_turno_cache", _Recuerdo())
     monkeypatch.setattr(sh, "_avisar_diferencia", lambda todas, nueva: avisos.append(nueva))

@@ -642,6 +642,41 @@ def mapa_alias(personal: pd.DataFrame) -> dict:
 
 
 # ---------------------------------------------------------------------
+# Caja de emergencia: un monto fijo que algunos locales guardan APARTE de la caja del agente y que siempre debe estar
+# completo. Se cuenta en cada Apertura y Cierre; su diferencia es contra ese monto fijo y NO entra en el cuadre de la caja
+# ni en la liquidacion.
+# ---------------------------------------------------------------------
+def diferencia_emergencia(contado, debe) -> float | None:
+    """Contado - lo que debe haber (negativo = falta). None si el local no la maneja o no se conto."""
+    contado, debe = pd.to_numeric(contado, errors="coerce"), pd.to_numeric(debe, errors="coerce")
+    if pd.isna(contado) or pd.isna(debe) or debe <= 0:
+        return None
+    return round(float(contado) - float(debe), 2)
+
+
+def validar_emergencia(contado, debe, detalle) -> list[str]:
+    """Errores que impiden guardar: hay que contarla y, si no esta exacta, explicar por que."""
+    if not debe or debe <= 0:
+        return []
+    dif = diferencia_emergencia(contado, debe)
+    if dif is None:
+        return ["Falta contar la caja de emergencia (si no hay nada, escribe 0)."]
+    if dif and len(str(detalle or "").strip()) < 10:
+        return [f"La caja de emergencia no está completa ({dif:+,.2f}): explica qué pasó (mínimo 10 letras)."]
+    return []
+
+
+def conteos_emergencia(registros: pd.DataFrame) -> pd.DataFrame:
+    """Los registros donde se conto la caja de emergencia, del mas nuevo al mas viejo, con su 'dif_emergencia'."""
+    if registros is None or registros.empty or "emergencia_contada" not in registros.columns:
+        return pd.DataFrame(columns=["local", "timestamp", "dif_emergencia"])
+    df = registros.copy()
+    df["dif_emergencia"] = [diferencia_emergencia(c, d) for c, d in zip(df["emergencia_contada"], df["emergencia_debe"])]
+    df["dif_emergencia"] = pd.to_numeric(df["dif_emergencia"], errors="coerce")
+    return df[df["dif_emergencia"].notna()].sort_values("timestamp", ascending=False)
+
+
+# ---------------------------------------------------------------------
 # El nombre de un local es "Tienda-Hcodigo" (Fer213-H6325). Si un equipo se muda, en Config cambia el nombre pero no el
 # codigo. Lo que es del EQUIPO (registros, encuestas, notas...) sigue al codigo; los trabajadores siguen a la tienda.
 # ---------------------------------------------------------------------

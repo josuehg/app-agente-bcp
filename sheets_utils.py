@@ -23,6 +23,7 @@ import hmac
 import io
 import json
 import os
+import html
 import threading
 import time
 import urllib.error
@@ -65,6 +66,9 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     linea_de_tiempo,
     clave_alias,
     conflictos_alias,
+    conteos_emergencia,
+    diferencia_emergencia,
+    validar_emergencia,
     local_de_la_tienda,
     local_del_equipo,
     mapa_alias,
@@ -290,6 +294,11 @@ COLUMNAS_REGISTROS = [
     # (en causa_diferencia / detalle_diferencia / recontado), la diferencia y la foto del efectivo que conto.
     "dif_al_abrir",
     "foto_efectivo_contado",
+    # Caja de emergencia (solo locales que la manejan): lo contado, lo que debia haber y la explicacion si no coincide.
+    # Va aparte: no se suma a efectivo ni a total.
+    "emergencia_contada",
+    "emergencia_debe",
+    "emergencia_detalle",
 ]
 
 # (etiqueta a mostrar, nombre de columna, valor en soles de esa denominacion)
@@ -468,6 +477,7 @@ def _get_or_create_worksheet(nombre: str, columnas: list[str]):
 COLUMNAS_CONFIG = [
     "local", "fondo_minimo", "pin", "tipo_agente", "soles_por_operacion",
     "meta_ops_manana", "meta_ops_tarde",
+    "caja_emergencia",  # soles que debe tener siempre su caja de emergencia (0 o vacio = no maneja)
 ]
 
 # Tarifa promedio de comision por operacion, por tipo de agente. Es solo
@@ -512,7 +522,8 @@ def get_config_df() -> pd.DataFrame:
     df["fondo_minimo"] = pd.to_numeric(df["fondo_minimo"], errors="coerce").fillna(0)
     for col in ("meta_ops_manana", "meta_ops_tarde"):
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
-    df = _texto_seguro(df, {"fondo_minimo", "soles_por_operacion", "meta_ops_manana", "meta_ops_tarde"})
+    df["caja_emergencia"] = pd.to_numeric(df["caja_emergencia"], errors="coerce").fillna(0.0).clip(lower=0)
+    df = _texto_seguro(df, {"fondo_minimo", "soles_por_operacion", "meta_ops_manana", "meta_ops_tarde", "caja_emergencia"})
     df["pin"] = df["pin"].str.strip()
     df["local"] = df["local"].str.strip()
 
@@ -618,6 +629,28 @@ def guardar_tarifas(tarifas: dict) -> None:
     if cambios:
         _escribir_y_confirmar(ws, cambios)
         get_config_df.clear()
+
+
+def guardar_cajas_emergencia(montos: dict) -> None:
+    """Guarda {local: monto fijo de su caja de emergencia, 0 = no maneja} en Config (una escritura confirmada)."""
+    ws = _get_or_create_worksheet(NOMBRE_HOJA_CONFIG, COLUMNAS_CONFIG)
+    locales = [str(v).strip() for v in ws.col_values(COLUMNAS_CONFIG.index("local") + 1)]
+    cambios = []
+    for local, monto in montos.items():
+        if local not in locales:
+            raise ValueError(f"No se encontró el local {local} en la hoja Config.")
+        a1 = gspread.utils.rowcol_to_a1(locales.index(local) + 1, COLUMNAS_CONFIG.index("caja_emergencia") + 1)
+        cambios.append({"range": a1, "values": [[int(round(float(monto)))]]})
+    if cambios:
+        _escribir_y_confirmar(ws, cambios)
+        get_config_df.clear()
+
+
+def get_caja_emergencia(local: str) -> float:
+    """Lo que debe tener siempre la caja de emergencia de ese local (0 = no maneja)."""
+    df = get_config_df()
+    fila = df[df["local"] == local]
+    return 0.0 if fila.empty else float(fila.iloc[0]["caja_emergencia"])
 
 
 def get_fondo_minimo(local: str) -> float:
@@ -1060,6 +1093,21 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
             "Primero hay que registrar la Apertura."
         )
 
+    # Caja de emergencia: aparte del cuadre. El monto que debe haber sale de Config, no de lo que mande la pagina.
+    debe = get_caja_emergencia(datos["local"])
+    datos = dict(datos)
+    if debe > 0:
+        if exigir_justificacion:
+            errores = validar_emergencia(datos.get("emergencia_contada"), debe, datos.get("emergencia_detalle"))
+            if errores:
+                raise JustificacionRequerida(" ".join(errores))
+        datos["emergencia_debe"] = debe
+        if not diferencia_emergencia(datos.get("emergencia_contada"), debe):
+            datos["emergencia_detalle"] = ""
+    else:
+        for campo in ("emergencia_contada", "emergencia_debe", "emergencia_detalle"):
+            datos[campo] = ""
+
     if tipo == "Cierre":
         # Un Cierre que no cuadra con SU Apertura (la que esta abierta ahora) no se guarda sin justificar. Se valida AQUI,
         # con la lectura fresca, aunque la pagina ya lo haya pedido: asi no se puede saltar.
@@ -1115,6 +1163,26 @@ def guardar_registro(datos: dict, exigir_justificacion: bool = True) -> None:
         _avisar_diferencia(todas, dict(zip(COLUMNAS_REGISTROS, fila)))
     except Exception:
         pass  # el aviso es un extra: nunca debe afectar al guardado
+    try:
+        _avisar_emergencia(datos)
+    except Exception:
+        pass
+
+
+def _avisar_emergencia(datos: dict) -> None:
+    """La caja de emergencia nunca debe faltar: si no esta completa se avisa por Telegram (en otro hilo)."""
+    dif = diferencia_emergencia(datos.get("emergencia_contada"), datos.get("emergencia_debe"))
+    token, chats = _secreto("telegram_token", "TELEGRAM_BOT_TOKEN"), telegram_chat_ids()
+    if not dif or not token or not chats:
+        return
+    esc = lambda x: html.escape(str(x), quote=False)  # noqa: E731
+    texto = (
+        f"🧰 <b>Caja de emergencia: {'FALTAN' if dif < 0 else 'sobran'} S/ {abs(dif):,.2f}</b>\n"
+        f"🏪 {esc(datos['local'])} · {esc(datos['tipo'])} {esc(datos['turno'])}\n👤 {esc(datos['nombre'])}\n"
+        f"Debe haber S/ {float(datos['emergencia_debe']):,.2f} y contó S/ {float(datos['emergencia_contada']):,.2f}\n"
+        f"📝 {esc(datos.get('emergencia_detalle', ''))}"
+    )
+    threading.Thread(target=_enviar_a_todos, args=(token, chats, texto), daemon=True).start()
 
 
 # ---------------------------------------------------------------------
@@ -1287,7 +1355,8 @@ def calcular_saltos_cache(df: pd.DataFrame) -> pd.DataFrame:
 def _tipar_registros(df: pd.DataFrame) -> pd.DataFrame:
     """Fechas, numeros y totales recalculados: igual que se ven en el Dashboard."""
     columnas_denom = [col for _, col, _ in DENOMINACIONES]
-    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", "dif_al_cerrar", "dif_al_abrir", *columnas_denom}
+    numericas = {"efectivo", "tarjeta", "total", "num_operaciones", "dif_al_cerrar", "dif_al_abrir",
+                 "emergencia_contada", "emergencia_debe", *columnas_denom}
     df = _texto_seguro(df, numericas | {"fecha", "timestamp"})
     df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
     df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")

@@ -19,6 +19,8 @@ from datetime import date, timedelta
 import pandas as pd
 
 from cuadre import (
+    conteos_emergencia,
+    diferencia_emergencia,
     CICLO_POR_DEFECTO,
     ciclo_cerrado,
     ciclo_en_curso,
@@ -227,6 +229,10 @@ def reporte_fondo(registros: pd.DataFrame, config: pd.DataFrame, hoy: date, loca
     minimos = {}
     if config is not None and not config.empty:
         minimos = {str(r["local"]): _num(r["fondo_minimo"]) for _, r in config.iterrows()}
+    emergencias = {}
+    if config is not None and "caja_emergencia" in config.columns:
+        emergencias = {str(r["local"]): _num(r["caja_emergencia"]) for _, r in config.iterrows() if _num(r["caja_emergencia"]) > 0}
+    conteos = conteos_emergencia(registros) if emergencias else None
     ultimos = registros.sort_values("timestamp").groupby("local").tail(1).set_index("local")
     elegidos = buscar_locales(local_filtro, ultimos.index)
     if not elegidos:
@@ -246,6 +252,18 @@ def reporte_fondo(registros: pd.DataFrame, config: pd.DataFrame, hoy: date, loca
         ]
         if minimo > 0:
             lineas.append(f"⚠️ Mínimo {soles(minimo)} — BAJO EL MÍNIMO" if bajo else f"✔️ Mínimo {soles(minimo)}")
+        if local in emergencias:
+            propios = conteos[conteos["local"] == local]
+            debe = emergencias[local]
+            if propios.empty:
+                lineas.append(f"🧰 Emergencia: {soles(debe)} — sin contar todavía")
+            else:
+                hay = _num(propios.iloc[0]["emergencia_contada"])
+                dif = diferencia_emergencia(hay, debe)
+                lineas.append(
+                    f"🧰 Emergencia: {soles(hay)} de {soles(debe)} "
+                    + (f"🔴 {'FALTAN' if dif < 0 else 'sobran'} {soles(abs(dif))}" if dif else "✅")
+                )
         filas.append((not bajo, local, "\n".join(lineas), total))
     filas.sort(key=lambda x: (x[0], x[1]))  # los que estan bajo el minimo, primero
     cuerpo = "\n\n".join(f[2] for f in filas)

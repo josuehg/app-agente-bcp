@@ -731,6 +731,83 @@ with tab_resumen:
     )
 
     # -------------------------------------------------------------
+    # Caja de emergencia: monto fijo aparte de la caja (no entra en el cuadre ni en la liquidacion)
+    # -------------------------------------------------------------
+    _con_emergencia = config_df[config_df["caja_emergencia"] > 0]
+    _conteos_em = sh.conteos_emergencia(df)
+    if "msg_emergencia" in st.session_state:
+        st.success(st.session_state.pop("msg_emergencia"))
+    if not _con_emergencia.empty:
+        st.subheader("🧰 Caja de emergencia")
+        for _, _ce in _con_emergencia.iterrows():
+            _propios = _conteos_em[_conteos_em["local"] == _ce["local"]]
+            if _propios.empty:
+                st.info(
+                    f"**{_ce['local']}**: debe tener S/ {_ce['caja_emergencia']:,.2f}. Todavía nadie la contó: "
+                    "se pide en la próxima Apertura o Cierre."
+                )
+                continue
+            _u = _propios.iloc[0]
+            _dif_em = sh.diferencia_emergencia(_u["emergencia_contada"], _ce["caja_emergencia"])
+            _txt_em = (
+                f"**{_ce['local']}**: hay S/ {_u['emergencia_contada']:,.2f} de S/ {_ce['caja_emergencia']:,.2f}"
+                + (f" — **{'FALTAN' if _dif_em < 0 else 'sobran'} S/ {abs(_dif_em):,.2f}**" if _dif_em else " — completa")
+                + f"  \nÚltimo conteo: **{_u['tipo']}** por **{_u['nombre'] or '—'}** — {_u['timestamp']:%d/%m/%Y %H:%M}"
+                + (f"  \nExplicación: {_u['emergencia_detalle']}" if _u["emergencia_detalle"] else "")
+            )
+            (st.error if _dif_em else st.success)(_txt_em)
+        _hist_em = _conteos_em[
+            _conteos_em["local"].isin(locales_sel) & _conteos_em["fecha"].between(desde, hasta)
+        ]
+        with st.expander(f"Historial de conteos ({int((_hist_em['dif_emergencia'] != 0).sum())} con diferencia en el rango)"):
+            if _hist_em.empty:
+                st.caption("Sin conteos en el rango de fechas elegido.")
+            else:
+                _tabla_em = _hist_em[
+                    ["timestamp", "local", "turno", "tipo", "nombre", "emergencia_debe", "emergencia_contada",
+                     "dif_emergencia", "emergencia_detalle"]
+                ].copy()
+                _tabla_em["timestamp"] = _tabla_em["timestamp"].dt.strftime("%d/%m/%Y %H:%M")
+                st.dataframe(
+                    sh.arrow_safe(
+                        _tabla_em.rename(
+                            columns={"timestamp": "Fecha", "local": "Local", "turno": "Turno", "tipo": "Registro",
+                                     "nombre": "Contó", "emergencia_debe": "Debe haber", "emergencia_contada": "Contado",
+                                     "dif_emergencia": "Diferencia", "emergencia_detalle": "Explicación"}
+                        )
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
+        st.caption("Va aparte: no se suma al fondo, no cambia el cuadre de la caja y no se descuenta en la Liquidación.")
+
+    with st.expander("⚙️ Ajustes: ¿qué locales manejan caja de emergencia?"):
+        st.caption("Marca el local y pon el monto que siempre debe tener. Se pedirá contarla en cada Apertura y Cierre.")
+        with st.form("form_emergencia"):
+            _montos_em = {}
+            for _, _ce in config_df.iterrows():
+                _c1, _c2 = st.columns([2, 1])
+                _maneja = _c1.checkbox(
+                    f"{_ce['local']} maneja caja de emergencia", value=bool(_ce["caja_emergencia"] > 0),
+                    key=f"em_si_{_ce['local']}",
+                )
+                _monto_em = _c2.number_input(
+                    f"Monto fijo de {_ce['local']} (S/)", min_value=1, step=100,
+                    value=int(_ce["caja_emergencia"]) if _ce["caja_emergencia"] >= 1 else 1000, key=f"em_monto_{_ce['local']}",
+                )
+                _montos_em[_ce["local"]] = _monto_em if _maneja else 0
+            _guardar_em = st.form_submit_button("💾 Guardar", type="primary")
+        if _guardar_em:
+            try:
+                sh.guardar_cajas_emergencia(_montos_em)
+            except Exception as error:
+                st.error(f"No se pudo confirmar el cambio: {error}")
+            else:
+                _activos = [f"{l} (S/ {m:,.0f})" for l, m in _montos_em.items() if m]
+                st.session_state["msg_emergencia"] = "✅ Caja de emergencia guardada: " + (", ".join(_activos) or "ningún local") + "."
+                st.rerun()
+
+    # -------------------------------------------------------------
     # Turnos que debieron cerrar y no cerraron (posible olvido)
     # -------------------------------------------------------------
     # La app no tiene un horario de turno configurado (Config solo trae

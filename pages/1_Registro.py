@@ -322,6 +322,34 @@ total = efectivo + tarjeta
 # recalcula al instante.
 st.metric("Total (efectivo + tarjeta)", f"S/ {total:,.2f}")
 
+# Caja de emergencia (solo los locales que la manejan): monto fijo, aparte de la caja. Empieza vacia para que se cuente.
+try:
+    emergencia_debe = sh.get_caja_emergencia(local)
+except Exception:
+    emergencia_debe = 0.0  # al guardar se vuelve a validar
+emergencia_contada, emergencia_detalle, dif_emergencia = None, "", None
+if emergencia_debe > 0:
+    st.subheader("🧰 Caja de emergencia")
+    st.caption(
+        f"Debe tener siempre **S/ {emergencia_debe:,.2f}**. Cuéntala aparte y **no la sumes** al efectivo de arriba."
+    )
+    emergencia_contada = st.number_input(
+        "¿Cuánto hay en la caja de emergencia? (S/)", min_value=0.0, step=10.0, value=None,
+        placeholder="Cuenta y escribe el monto", key=f"emergencia_{v}",
+    )
+    dif_emergencia = sh.diferencia_emergencia(emergencia_contada, emergencia_debe)
+    if dif_emergencia == 0:
+        st.success("✅ La caja de emergencia está completa.")
+    elif dif_emergencia is not None:
+        st.error(
+            f"🚨 En la caja de emergencia **{'faltan' if dif_emergencia < 0 else 'sobran'} "
+            f"S/ {abs(dif_emergencia):,.2f}**. Cuenta de nuevo; si sigue igual, explica qué pasó (es obligatorio)."
+        )
+        emergencia_detalle = st.text_area(
+            "¿Qué pasó con la caja de emergencia?", key=f"emergencia_det_{v}",
+            placeholder="Ej: se usaron S/ 200 para dar vuelto; lo autorizó el administrador",
+        )
+
 # ---------------------------------------------------------------------
 # Justificacion OBLIGATORIA. Al CERRAR: si el Cierre no cuadra con la Apertura de su corte (mas de S/ 1). Al ABRIR: si lo que
 # contaste no coincide con lo que dejo el ultimo Cierre (faltando O sobrando). En los dos casos no se puede guardar sin recontar,
@@ -518,6 +546,8 @@ if enviado:
                     f"persona, escribe el motivo (o usa el botón «Usar «{nombre_apertura}»»)."
                 )
 
+    errores.extend(sh.validar_emergencia(emergencia_contada, emergencia_debe, emergencia_detalle))
+
     if hay_justif:
         if es_apertura:
             errores.extend(
@@ -694,6 +724,11 @@ def _dialogo_confirmar_registro():
     _linea_justif = (
         f"- **Diferencia justificada:** S/ {dif_ref:+,.2f} · {justif_causa} — {_detalle_justif}" if hay_justif else ""
     )
+    _linea_emergencia = ""
+    if dif_emergencia is not None:
+        _linea_emergencia = f"- **Caja de emergencia (aparte):** S/ {emergencia_contada:,.2f} · " + (
+            f"🚨 diferencia S/ {dif_emergencia:+,.2f}" if dif_emergencia else "✅ completa"
+        )
     st.write(f"Vas a guardar un registro de **{tipo}** del turno **{turno}** en **{local}**:")
     st.markdown(
         f"""
@@ -701,6 +736,7 @@ def _dialogo_confirmar_registro():
 - **Efectivo contado:** S/ {efectivo:,.2f}
 - **Tarjeta:** S/ {tarjeta:,.2f}
 - **Total:** S/ {total:,.2f}
+{_linea_emergencia}
 {f"- **N° de operaciones:** {num_operaciones}" if tipo == "Cierre" else ""}
 {_linea_meta}
 - **Observaciones:** {observaciones.strip()}
@@ -779,6 +815,8 @@ def _dialogo_confirmar_registro():
                     "foto_voucher_nro_movimientos": _subir(
                         foto_voucher_nro_movimientos, "voucher_movimientos"
                     ),
+                    "emergencia_contada": "" if emergencia_contada is None else emergencia_contada,
+                    "emergencia_detalle": " ".join(emergencia_detalle.split()),
                     "motivo_cierre_otro_nombre": (
                         motivo_cierre_otro_nombre.strip() if tipo == "Cierre" else ""
                     ),
