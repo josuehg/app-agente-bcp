@@ -70,7 +70,7 @@ def pantalla(hoja, monkeypatch):
     app = AppTest.from_string(
         "import datetime as dt\nimport pandas as pd\nimport streamlit as st\nimport cuadre\nimport reportes as rp\n"
         "import sheets_utils as sh\n"
-        "df = pd.DataFrame([{'id': '1', 'nombre_original': 'Ruth', 'nombre': 'Ruth Pari', 'local': 'ZolB-H4863',"
+        "df = pd.DataFrame([{'id': '1', 'nombre_original': 'Ruth', 'nombre': 'Ruth Pari', 'local': 'ZolB-H4863', 'local_original': 'ZolB-H4863',"
         " 'fecha': dt.date(2026, 12, 20), 'turno': 'Tarde'}])\n"
         "desde, hasta = dt.date(2026, 12, 1), dt.date(2026, 12, 26)\n"
         "config_df = pd.DataFrame({'local': ['ZolB-H4863', 'Fau-H4900']})\n"

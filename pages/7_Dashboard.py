@@ -1693,7 +1693,11 @@ with tab_personal:
         .rename(columns={"local": "Local habitual"})
     )
     rotaciones = df[df["fecha"].between(desde, hasta)].merge(habituales, on="nombre", how="inner")
-    rotaciones = rotaciones[rotaciones["local"] != rotaciones["Local habitual"]]
+    # Se compara la TIENDA donde registro: que se mude un equipo no es una rotacion.
+    rotaciones["local"] = rotaciones["local_original"]
+    rotaciones = rotaciones[
+        [not cuadre.misma_tienda(a, b) for a, b in zip(rotaciones["local"], rotaciones["Local habitual"])]
+    ]
     if rotaciones.empty:
         st.caption("Sin rotaciones en el rango de fechas seleccionado (o falta cargar el Personal).")
     else:

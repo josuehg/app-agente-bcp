@@ -641,6 +641,38 @@ def mapa_alias(personal: pd.DataFrame) -> dict:
     return mapa
 
 
+# ---------------------------------------------------------------------
+# El nombre de un local es "Tienda-Hcodigo" (Fer213-H6325). Si un equipo se muda, en Config cambia el nombre pero no el
+# codigo. Lo que es del EQUIPO (registros, encuestas, notas...) sigue al codigo; los trabajadores siguen a la tienda.
+# ---------------------------------------------------------------------
+def _partes_local(local) -> tuple[str, str]:
+    """(tienda, codigo) en minusculas; el codigo queda vacio si el nombre no lo trae."""
+    m = re.fullmatch(r"(.*)-(h\d+)", str(local).strip().lower())
+    return (m.group(1).strip(), m.group(2)) if m else (str(local).strip().lower(), "")
+
+
+def _local_por(local, locales, parte: int) -> str:
+    local = str(local).strip()
+    if local in locales or not _partes_local(local)[1]:
+        return local
+    iguales = [x for x in locales if _partes_local(x)[1] and _partes_local(x)[parte] == _partes_local(local)[parte]]
+    return iguales[0] if len(iguales) == 1 else local  # ante la duda, se deja como esta
+
+
+def local_del_equipo(local, locales) -> str:
+    """El nombre que tiene HOY en Config el equipo de ese codigo ('Fer213-H6325' -> 'Fer217-H6325')."""
+    return _local_por(local, locales, 1)
+
+
+def local_de_la_tienda(local, locales) -> str:
+    """El nombre que tiene HOY en Config esa tienda ('Fer213-H6325' -> 'Fer213-H0716')."""
+    return _local_por(local, locales, 0)
+
+
+def misma_tienda(a, b) -> bool:
+    return _partes_local(a)[0] == _partes_local(b)[0]
+
+
 def resolver_nombre(nombre, local, mapa: dict) -> str:
     candidatos = mapa.get(_clave_alias(nombre))
     if not candidatos:
@@ -656,6 +688,12 @@ def resolver_nombre(nombre, local, mapa: dict) -> str:
     for oficial, loc, _ in candidatos:
         if loc and loc == str(local).strip():
             return oficial
+    # El local cambio de nombre porque se mudo el equipo: primero la misma tienda, despues el mismo codigo.
+    for parte in (0, 1):
+        buscado = _partes_local(local)[parte]
+        cerca = {oficial for oficial, loc, _ in candidatos if buscado and _partes_local(loc)[parte] == buscado}
+        if len(cerca) == 1:
+            return cerca.pop()
     return nombre
 
 

@@ -65,6 +65,8 @@ from cuadre import (  # noqa: F401  (re-export para el resto de la app)
     linea_de_tiempo,
     clave_alias,
     conflictos_alias,
+    local_de_la_tienda,
+    local_del_equipo,
     mapa_alias,
     operaciones_por_turno,
     sugerir_oficial,
@@ -532,6 +534,23 @@ def get_locales() -> list[str]:
     return get_config_df()["local"].tolist()
 
 
+def _nombres_de_hoy(nombres) -> dict:
+    """{nombre guardado: nombre que tiene hoy en Config ese equipo}. La hoja no se toca: se traduce al leer."""
+    nombres = set(nombres)
+    if not any(str(n).strip() for n in nombres):
+        return {n: n for n in nombres}
+    locales = get_locales()
+    return {n: local_del_equipo(n, locales) for n in nombres}
+
+
+def _con_local_de_hoy(df: pd.DataFrame) -> pd.DataFrame:
+    """Une lo guardado con el nombre anterior de un local (se mudo el equipo) con su nombre de hoy. El nombre con el que
+    se guardo queda en 'local_original'."""
+    df["local_original"] = df["local"]
+    df["local"] = df["local"].map(_nombres_de_hoy(df["local"].unique()))
+    return df
+
+
 def get_meta_operaciones(local: str, turno: str) -> int:
     """Minimo de operaciones exigido para ese local y turno (0 = sin meta)."""
     df = get_config_df()
@@ -689,6 +708,9 @@ def pedir_pin_de_local(texto_ayuda: str = "") -> str:
 
     if st.session_state.get("es_admin"):
         st.caption("🔑 Sesión de administración. Para entrar a otro local usa «Cambiar de PIN». Aquí solo se ve el estado: para autorizar o justificar diferencias usa el Dashboard → 🔍 Cuadre.")
+    # Una sesion abierta desde antes de cambiar el nombre en Config sigue con el equipo correcto.
+    _local = st.session_state["local_autenticado"]
+    st.session_state["local_autenticado"] = _nombres_de_hoy([_local])[_local]
     return st.session_state["local_autenticado"]
 
 
@@ -903,7 +925,9 @@ def _ultimo_del_local(filas: list[dict], local: str):
 def _leer_registros_crudos() -> list[dict]:
     """Lee la hoja 'Registros' SIN cache (todo como texto). Una sola lectura."""
     ws = _get_or_create_worksheet(NOMBRE_HOJA_REGISTROS, COLUMNAS_REGISTROS)
-    return ws.get_all_records(numericise_ignore=["all"])
+    filas = ws.get_all_records(numericise_ignore=["all"])
+    actual = _nombres_de_hoy({f.get("local", "") for f in filas})
+    return [{**f, "local": actual[f["local"]]} if "local" in f else f for f in filas]
 
 
 def _del_turno(filas: list[dict], local: str, fecha: str, turno: str) -> list[dict]:
@@ -1126,7 +1150,7 @@ def eliminar_persona(nombre_orig: str, local_orig: str) -> None:
     ws = _get_or_create_worksheet(NOMBRE_HOJA_PERSONAL, COLUMNAS_PERSONAL)
     for numero, fila in enumerate(ws.get_all_values()[1:], start=2):
         fila = fila + ["", ""]
-        if fila[0].strip() == nombre_orig and fila[1].strip() == local_orig:
+        if _es_la_fila(fila, nombre_orig, local_orig):
             ws.delete_rows(numero)
             get_personal_df.clear()
             get_registros_df.clear()
@@ -1142,7 +1166,7 @@ def actualizar_persona(nombre_orig: str, local_orig: str, datos: dict) -> None:
     ws = _get_or_create_worksheet(NOMBRE_HOJA_PERSONAL, COLUMNAS_PERSONAL)
     filas = ws.get_all_values()
     for numero, fila in enumerate(filas[1:], start=2):
-        if (fila + ["", ""])[0].strip() == nombre_orig and (fila + ["", ""])[1].strip() == local_orig:
+        if _es_la_fila(fila + ["", ""], nombre_orig, local_orig):
             actual = list(fila) + [""] * (len(COLUMNAS_PERSONAL) - len(fila))
             ws.update(
                 values=[[datos[col] if col in datos else actual[i] for i, col in enumerate(COLUMNAS_PERSONAL)]],
@@ -1168,7 +1192,19 @@ def get_personal_df() -> pd.DataFrame:
     df = pd.DataFrame(ws.get_all_records(), columns=COLUMNAS_PERSONAL)
     for col in COLUMNAS_PERSONAL:
         df[col] = df[col].fillna("").astype(str).str.strip()
+    # Los trabajadores se quedan en su tienda aunque se mude el equipo.
+    df["local"] = [_tienda_de_hoy(x) for x in df["local"]]
     return df
+
+
+def _tienda_de_hoy(local: str) -> str:
+    return local_de_la_tienda(local, get_locales()) if str(local).strip() else ""
+
+
+def _es_la_fila(fila: list[str], nombre: str, local: str) -> bool:
+    """La fila de Personal es de esa persona y local (la hoja puede tener el nombre anterior de la tienda)."""
+    propio = fila[1].strip()
+    return fila[0].strip() == nombre and (propio == local or _tienda_de_hoy(propio) == local)
 
 
 def _acceso_calendario() -> tuple[str, str]:
@@ -1286,7 +1322,7 @@ def get_registros_df() -> pd.DataFrame:
     df["nombre"] = _normalizar_nombre(df["nombre"])
     df["nombre_original"] = df["nombre"]
     df["nombre"] = unificar_nombres(df["nombre"], df["local"])
-    return df
+    return _con_local_de_hoy(df)
 
 
 # ---------------------------------------------------------------------
@@ -1351,7 +1387,7 @@ def get_encuestas_df() -> pd.DataFrame:
     df["medio_pago"] = df["medio_pago"].fillna("").astype(str).str.strip().str.capitalize()
     df["nombre_original"] = _normalizar_nombre(df["nombre"])
     df["nombre"] = unificar_nombres(df["nombre_original"], df["local"])
-    return df
+    return _con_local_de_hoy(df)
 
 
 # ---------------------------------------------------------------------
@@ -1464,7 +1500,7 @@ def guardar_nota(datos: dict) -> None:
         tipo_existente = (existente[5].strip() or "Final").lower()
         if (
             existente[0].strip() == str(datos["mes"])
-            and existente[1].strip() == str(datos["local"])
+            and _nombres_de_hoy([existente[1].strip()])[existente[1].strip()] == str(datos["local"])
             and tipo_existente == tipo_nuevo
         ):
             ws.update(values=[fila], range_name=f"A{numero}:G{numero}")
@@ -1485,7 +1521,9 @@ def get_notas_df() -> pd.DataFrame:
     df["nota"] = pd.to_numeric(df["nota"], errors="coerce")
     df["tipo"] = df["tipo"].fillna("").astype(str).str.strip().replace("", "Final").str.capitalize()
     df["fecha_corte"] = df["fecha_corte"].fillna("").astype(str).str.strip()
-    return df
+    # La misma nota pudo quedar con el nombre anterior y con el de hoy: vale la ultima.
+    df = _con_local_de_hoy(df).drop(columns="local_original")
+    return df.drop_duplicates(["mes", "local", "tipo"], keep="last").reset_index(drop=True)
 
 
 # Las notas que BCP manda por correo las carga solo un script dentro del Google del dueno (apps_script/): quedan en
@@ -1836,7 +1874,7 @@ def get_ajustes_df() -> pd.DataFrame:
     df["autorizado_por"] = _normalizar_nombre(df["autorizado_por"])
     df["repuso_original"] = _normalizar_nombre(df["repuso"])
     df["repuso"] = unificar_nombres(df["repuso_original"], df["local"])
-    return df
+    return _con_local_de_hoy(df)
 
 
 # ---------------------------------------------------------------------
@@ -2184,7 +2222,7 @@ def get_solicitudes_df() -> pd.DataFrame:
     df["monto"] = pd.to_numeric(df["monto"], errors="coerce").fillna(0)
     for col in ("local", "estado", "tipo"):
         df[col] = df[col].str.strip()
-    return df.sort_values("timestamp", ascending=False).reset_index(drop=True)
+    return _con_local_de_hoy(df).sort_values("timestamp", ascending=False).reset_index(drop=True)
 
 
 def actualizar_solicitud(id_solicitud: str, **campos) -> None:
@@ -2278,7 +2316,7 @@ def get_conformidades_df() -> pd.DataFrame:
     df = _texto_seguro(df, {"timestamp", "monto"})
     df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
     df["monto"] = pd.to_numeric(df["monto"], errors="coerce").fillna(0)
-    return df
+    return _con_local_de_hoy(df)
 
 
 # ---------------------------------------------------------------------
@@ -2326,7 +2364,7 @@ def get_incidencias_df() -> pd.DataFrame:
         df[col] = pd.to_datetime(df[col], errors="coerce")
     for col in ("local", "estado", "tipo", "gravedad"):
         df[col] = df[col].str.strip()
-    return df.sort_values("timestamp", ascending=False).reset_index(drop=True)
+    return _con_local_de_hoy(df).sort_values("timestamp", ascending=False).reset_index(drop=True)
 
 
 def actualizar_incidencia(id_incidencia: str, **campos) -> None:
