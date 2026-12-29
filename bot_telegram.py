@@ -36,6 +36,7 @@ for _nombre in ("streamlit", "streamlit.runtime.caching.cache_data_api", "stream
 import cuadre  # noqa: E402
 import informe_cajero as hoja  # noqa: E402
 import informe_diferencias as inf  # noqa: E402
+import pagos  # noqa: E402
 import reportes as rp  # noqa: E402
 import sheets_utils as sh  # noqa: E402
 
@@ -58,6 +59,12 @@ COMANDOS_MENU = [
     ("hoja", "Hoja del cajero para firmar (PDF)"),
     ("ayuda", "Ver todos los comandos"),
     ("id", "Ver tu chat id"),
+]
+# Los del grupo de pagos. No van en el menu general: ahi los verian los grupos de caja.
+COMANDOS_PAGOS = [
+    ("deudas", "Pagos pendientes y sus vencimientos"),
+    ("ayuda", "Cómo usar este grupo"),
+    ("id", "Ver el chat id de este grupo"),
 ]
 MENSAJES_MAS_VIEJOS_QUE = 300  # segundos: al reiniciar no se contestan mensajes antiguos
 
@@ -452,6 +459,93 @@ def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
     return Documento(pdf, nombre, inf.texto_resumen(rojas, titulo, todas))
 
 
+# ---------------------------------------------------------------------
+# Pagos de la empresa: solo en el grupo de TELEGRAM_PAGOS_CHAT_ID (ver pagos.py)
+# ---------------------------------------------------------------------
+class MensajePagos(NamedTuple):
+    """Un texto con los botones para marcar pagos."""
+    texto: str
+    botones: dict | None
+
+
+AYUDA_PAGOS = (
+    "💼 <b>Pagos de la empresa</b>\n"
+    "/deudas muestra lo que hay por pagar y cuándo vence.\n\n"
+    "Aviso solo 7 días antes, 3 días antes y el mismo día. Lo vencido y lo que no tiene fecha, una vez por semana.\n"
+    "Cuando pagues algo, toca su botón <b>Pagado</b>. Si te equivocas, toca <b>Deshacer</b>.\n"
+    "Tocar el botón no paga nada: solo deja anotado que ya se pagó."
+)
+
+
+def responder_pagos(comando: str) -> "str | MensajePagos":
+    if comando in ("deudas", "pagos"):
+        if not sh.pagos_configurado():
+            return "⚠️ Falta configurar la hoja de pagos (PAGOS_SPREADSHEET_ID)."
+        texto, detalle = pagos.texto_deudas(_fresco(sh.get_pagos_df), sh.hoy_local())
+        return MensajePagos(texto, pagos.teclado(detalle))
+    return AYUDA_PAGOS
+
+
+def enviar_pagos(token: str, chat_id, mensaje: MensajePagos) -> bool:
+    """Manda el mensaje; los botones van en la ultima parte. True solo si Telegram acepto todo."""
+    partes = rp.partir_mensaje(mensaje.texto)
+    for n, parte in enumerate(partes, start=1):
+        datos = {"chat_id": chat_id, "text": parte, "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        if n == len(partes) and mensaje.botones:
+            datos["reply_markup"] = json.dumps(mensaje.botones)
+        _, error = llamar(token, "sendMessage", datos)
+        if error:
+            log(f"pagos: no se pudo enviar ({error})")
+            return False
+    return True
+
+
+def atender_pago(token: str, cq: dict) -> None:
+    """Un boton Pagado o Deshacer. Vale para cualquiera del grupo de pagos, y solo ahi."""
+    mensaje, usuario = cq.get("message") or {}, cq.get("from") or {}
+    chat_id = (mensaje.get("chat") or {}).get("id")
+    accion, estado_previo, id_ = pagos.partes_del_boton(cq.get("data"))
+
+    def responder(texto: str, alerta: bool = False) -> None:
+        llamar(token, "answerCallbackQuery", {"callback_query_id": cq.get("id", ""), "text": texto, "show_alert": "true" if alerta else "false"})
+
+    if str(chat_id) not in sh.telegram_pagos_chat_ids():
+        responder("Este botón solo funciona en el grupo de pagos.", True)
+        return
+    quien = _nombre_de(usuario)
+    try:
+        sh.get_pagos_df.clear()
+        df = sh.get_pagos_df()
+        propias = df[df["id"] == id_].to_dict("records")
+        if not propias:
+            responder("Ese pago ya no está en la hoja.", True)
+            return
+        f = propias[0]
+        if accion == "pag":
+            repetido, nuevo = not f["abierto"], pagos.boton_deshacer(f)
+            aviso = f"✅ <b>{rp.esc(f['concepto'])}</b> ({pagos.soles(f['monto_num'])}) anotado como pagado por {rp.esc(quien)}."
+            campos = {"estado": pagos.PAGADO, "pagado_por": quien, "fecha_pago": sh._ahora_iso()}
+        else:
+            repetido, nuevo = f["abierto"], pagos.boton_pagar(f)
+            aviso = f"↩️ <b>{rp.esc(f['concepto'])}</b> vuelve a estar pendiente ({rp.esc(quien)})."
+            campos = {"estado": estado_previo, "pagado_por": "", "fecha_pago": ""}
+        if repetido:
+            responder(f"Ya estaba así: {f['estado'] or pagos.PENDIENTE}" + (f" ({f['pagado_por']})" if f["pagado_por"] else ""), True)
+            return
+        sh.actualizar_pago(id_, **campos)
+    except Exception as e:
+        log(f"boton de pago: {type(e).__name__}")
+        responder("No se pudo guardar (Google está ocupado). Intenta de nuevo en un momento.", True)
+        return
+    responder("Anotado")
+    llamar(token, "editMessageReplyMarkup", {
+        "chat_id": chat_id, "message_id": mensaje.get("message_id"),
+        "reply_markup": json.dumps(pagos.cambiar_boton(mensaje.get("reply_markup"), cq.get("data"), nuevo)),
+    })
+    for chat in sh.telegram_pagos_chat_ids():
+        enviar(token, chat, aviso)
+
+
 NOMBRE_BOT = ""  # usuario del bot (sin @); se lee de Telegram al arrancar. Sirve para ignorar "/cmd@otro_bot" en grupos.
 
 
@@ -471,6 +565,15 @@ def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bo
     comando = comando.lower()
     if destino and nombre_bot and destino.lower() != nombre_bot.lower():
         return None  # el comando es para otro bot del grupo
+    es_de_pagos = str(chat_id) in sh.telegram_pagos_chat_ids()
+    if comando in ("deudas", "pagos") and not es_de_pagos and str(chat_id) in autorizados:
+        return "Ese comando solo funciona en el grupo de pagos."
+    if es_de_pagos and comando != "id" and (comando in ("deudas", "pagos") or str(chat_id) not in autorizados):
+        try:
+            return responder_pagos(comando)
+        except Exception as e:
+            log(f"error en /{comando}: {type(e).__name__}")
+            return "⚠️ No pude leer la hoja de pagos ahora. Intenta de nuevo en un minuto."
     if comando == "id" or str(chat_id) not in autorizados:
         base = f"🆔 Tu chat id es <code>{chat_id}</code>."
         if usuario_id is not None:
@@ -480,6 +583,8 @@ def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bo
             if usuario_id is not None and str(usuario_id) in sh.telegram_autorizadores():
                 extra += "\n✅ Tú puedes autorizar y rechazar diferencias, y tomar o rechazar solicitudes e incidencias, con los botones de las alertas."
             return base + extra
+        if es_de_pagos:
+            return base + "\n✅ Este es el grupo de pagos: aquí funciona /deudas."
         return base + "\nPásaselo al administrador para que lo agregue y puedas usar el bot."
     try:
         return generar_respuesta(comando, argumento.strip())
@@ -501,6 +606,8 @@ def atender(token: str, update: dict) -> None:
     )
     if isinstance(respuesta, Tarjetas):
         enviar_tarjetas(token, chat_id, respuesta)
+    elif isinstance(respuesta, MensajePagos):
+        enviar_pagos(token, chat_id, respuesta)
     elif isinstance(respuesta, Documento):
         if not enviar_documento(token, chat_id, respuesta):
             enviar(token, chat_id, "⚠️ Armé el PDF pero Telegram no me dejó enviarlo. Intenta de nuevo en un minuto.")
@@ -738,6 +845,9 @@ def atender_pedido(token: str, cq: dict) -> None:
 def atender_boton(token: str, update: dict) -> None:
     """Un boton tocado en una alerta (update de tipo callback_query)."""
     cq = update.get("callback_query") or {}
+    if pagos.partes_del_boton(cq.get("data"))[0]:
+        atender_pago(token, cq)
+        return
     if _partes_de_pedido(cq.get("data"))[0]:
         atender_pedido(token, cq)
         return
@@ -784,6 +894,8 @@ def atender_boton(token: str, update: dict) -> None:
 # ---------------------------------------------------------------------
 REVISION_TURNOS_CADA = 900  # segundos (15 min)
 REVISION_INCIDENCIAS_CADA = 300  # segundos (5 min): el plazo mas corto es de 15 min
+REVISION_PAGOS_CADA = 900  # segundos (15 min)
+HORAS_AVISO_PAGOS = (9, 21)  # los avisos de pagos salen entre las 9:00 y las 21:00
 REVISION_NOTAS_CADA = 600  # segundos (10 min): las notas del correo no corren prisa
 
 
@@ -934,6 +1046,8 @@ class Programador:
         self.proximo_intento_pdf = 0.0
         self.proximo_intento_hojas = 0.0
         self.proxima_revision_notas = 0.0
+        self.proxima_revision_pagos = 0.0
+        self.pagos_avisados: set = set()  # por si Telegram lo acepto pero la hoja no se pudo escribir: no repetir
 
     def _cargar(self) -> None:
         try:
@@ -943,6 +1057,7 @@ class Programador:
             self.estado = None
 
     def tick(self, ahora=None) -> None:
+        self._pagos(ahora or sh.ahora_local().replace(tzinfo=None))
         if not sh.telegram_chat_ids():
             return
         if self.estado is None:
@@ -960,6 +1075,30 @@ class Programador:
         self._pdf_diferencias(ahora)
         self._hojas_corte(ahora)
         self._notas_correo(ahora)
+
+    def _pagos(self, ahora) -> None:
+        """Avisa al grupo de pagos lo que vence. Lo avisado se anota en la propia hoja, y solo si Telegram lo acepto."""
+        if time.time() < self.proxima_revision_pagos or not HORAS_AVISO_PAGOS[0] <= ahora.hour < HORAS_AVISO_PAGOS[1]:
+            return
+        self.proxima_revision_pagos = time.time() + REVISION_PAGOS_CADA
+        try:
+            if not sh.pagos_configurado():
+                return
+            tocan = [(f, m) for f, m in pagos.por_avisar(_fresco(sh.get_pagos_df), ahora.date())
+                     if (f["id"], m) not in self.pagos_avisados]
+            if not tocan:
+                return
+            filas = [f for f, _ in tocan]
+            mensaje = MensajePagos(pagos.texto_aviso(filas, ahora.date()), pagos.teclado(filas))
+            llegaron = [enviar_pagos(self.token, chat, mensaje) for chat in sh.telegram_pagos_chat_ids()]
+            if not any(llegaron):
+                return
+            self.pagos_avisados |= {(f["id"], m) for f, m in tocan}
+            for f, marca in tocan:
+                sh.actualizar_pago(f["id"], ultimo_aviso=marca)
+            log(f"pagos avisados: {len(tocan)}")
+        except Exception as e:
+            log(f"avisos de pagos: {type(e).__name__}")
 
     def _calendario(self) -> None:
         """Antes de usar los ciclos, trae de Calendario los dias de pago (sin mandar mensajes; como mucho cada 5 min)."""
@@ -1206,6 +1345,10 @@ def main() -> None:
             time.sleep(60)  # sin token no hay bot: se queda esperando a que lo configures
     llamar(token, "deleteWebhook")  # por si algun dia hubo uno: con webhook no se puede usar getUpdates
     llamar(token, "setMyCommands", {"commands": json.dumps([{"command": c, "description": d} for c, d in COMANDOS_MENU])})
+    for chat in sh.telegram_pagos_chat_ids():
+        propios = COMANDOS_PAGOS if chat not in sh.telegram_chat_ids() else COMANDOS_PAGOS[:1] + COMANDOS_MENU
+        llamar(token, "setMyCommands", {"commands": json.dumps([{"command": c, "description": d} for c, d in propios]),
+                                        "scope": json.dumps({"type": "chat", "chat_id": chat})})
     global NOMBRE_BOT
     info, _ = llamar(token, "getMe")
     NOMBRE_BOT = (info or {}).get("username", "")

@@ -40,6 +40,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 
 import calendario
+import pagos
 
 # Logica pura del cuadre por turno (no depende de streamlit ni Google).
 # Se re-exporta para que el resto de la app la use como sh.calcular_cortes, etc.
@@ -1287,6 +1288,11 @@ def sincronizar_calendario() -> dict | None:
     if not url or not clave:
         return None
     resultado = {"cambios": [], "avisos": [], "error": "", "hora": ahora_local().strftime("%H:%M")}
+    # Los mensajes de error NUNCA llevan el valor de las variables ni el texto de la excepcion: puede traer la clave.
+    if not url.startswith("https://"):
+        resultado["error"] = ("CALENDARIO_SUPABASE_URL no es una dirección: debe empezar con https:// y terminar en "
+                              ".supabase.co. Revisa que no esté intercambiada con la clave.")
+        return resultado
     try:
         gastos = calendario.gastos_de_planilla(calendario.leer_gastos(url, clave), hoy_local())
         if not gastos:
@@ -1297,8 +1303,10 @@ def sincronizar_calendario() -> dict | None:
         for c in cambios:
             guardar_ciclo_persona(c["nombre"], c["local"], c["dia_corte"], c["dia_pago"])
             resultado["cambios"].append(c)
+    except urllib.error.HTTPError as e:
+        resultado["error"] = f"No se pudo sincronizar: Calendario respondió HTTP {e.code}. Revisa la dirección y la clave."
     except Exception as e:
-        resultado["error"] = f"No se pudo sincronizar ({type(e).__name__}: {e})."
+        resultado["error"] = f"No se pudo sincronizar ({type(e).__name__})."
     return resultado
 
 
@@ -2021,6 +2029,13 @@ def telegram_autorizadores() -> list[str]:
     return vistos
 
 
+def telegram_pagos_chat_ids() -> list[str]:
+    """El grupo de los pagos de la empresa (TELEGRAM_PAGOS_CHAT_ID). Es APARTE de telegram_chat_ids: los grupos de caja no ven
+    las deudas y este grupo no recibe los avisos de caja."""
+    crudo = _secreto("telegram_pagos_chat_id", "TELEGRAM_PAGOS_CHAT_ID")
+    return list(dict.fromkeys(p for p in crudo.replace(";", ",").replace(" ", ",").split(",") if p))
+
+
 def botones_de_diferencia(alerta: dict) -> dict | None:
     """Los botones Autorizar / Rechazar de una alerta de diferencia (o None si no se sabe de que diferencia es)."""
     id_cierre = str(alerta.get("id_cierre", "")).strip()
@@ -2184,6 +2199,55 @@ def guardar_estado_bot(clave: str, valor, unico: bool = True) -> None:
             ])
             return
     ws.append_row([clave, str(valor), ahora])
+
+
+# ---------------------------------------------------------------------
+# Pagos pendientes de la empresa (ver pagos.py). Viven en OTRO Google Sheet (PAGOS_SPREADSHEET_ID), compartido con la cuenta
+# de servicio, para que quien entra a la hoja de caja no vea las deudas.
+# ---------------------------------------------------------------------
+_HOJA_PAGOS = None
+
+
+def pagos_configurado() -> bool:
+    return bool(telegram_pagos_chat_ids() and _secreto("pagos_spreadsheet_id", "PAGOS_SPREADSHEET_ID"))
+
+
+def _hoja_pagos():
+    """La primera pestana del Google Sheet de pagos. No se toca su encabezado: si falta una columna, se dice cual."""
+    global _HOJA_PAGOS
+    if _HOJA_PAGOS is None:
+        ws = _get_gspread_client().open_by_key(_secreto("pagos_spreadsheet_id", "PAGOS_SPREADSHEET_ID")).get_worksheet(0)
+        faltan = [c for c in pagos.COLUMNAS if c not in ws.row_values(1)]
+        if faltan:
+            raise ValueError(f"A la hoja de pagos le faltan columnas: {', '.join(faltan)}")
+        _HOJA_PAGOS = ws
+    return _HOJA_PAGOS
+
+
+@st.cache_data(ttl=TTL_PEDIDOS, show_spinner=False)
+def get_pagos_df() -> pd.DataFrame:
+    """Los pagos de la hoja. A las filas escritas a mano les pone su id (sin id no se podrian marcar con el boton)."""
+    ws = _hoja_pagos()
+    filas = ws.get_all_records(numericise_ignore=["all"])
+    columna, cambios = ws.row_values(1).index("id") + 1, []
+    for numero, f in enumerate(filas, start=2):
+        if str(f.get("concepto", "")).strip() and not str(f.get("id", "")).strip():
+            f["id"] = nuevo_id()
+            cambios.append({"range": gspread.utils.rowcol_to_a1(numero, columna), "values": [[f["id"]]]})
+    if cambios:
+        _escribir_y_confirmar(ws, cambios)
+    return pagos.preparar(filas)
+
+
+def actualizar_pago(id_pago: str, **campos) -> None:
+    """Cambia campos de UN pago en una sola escritura confirmada; si no lo encuentra o no queda guardado, LANZA un error."""
+    ws = _hoja_pagos()
+    encabezado = ws.row_values(1)
+    fila = _fila_de_id(ws, id_pago, encabezado.index("id") + 1)
+    _escribir_y_confirmar(ws, [
+        {"range": gspread.utils.rowcol_to_a1(fila, encabezado.index(c) + 1), "values": [[v]]} for c, v in campos.items()
+    ])
+    get_pagos_df.clear()
 
 
 def telegram_token_configurado() -> bool:
