@@ -135,6 +135,10 @@ def generar_pdf(df: pd.DataFrame, generado: dt.datetime, avances: list[dict] | N
                ("IGV por pagar", *(impuestos_mes.texto_igv(c[2]["igv"]) for c in columnas)),
                ("Renta (1% de las ventas sin IGV)", *(s(c[2]["renta"]) for c in columnas))],
               (62, *([124 / n] * n)), ("LEFT", *(["RIGHT"] * n)), ("Total estimado", *(s(c[2]["total"]) for c in columnas)))
+        titulo("Pagos que se generan" + ("" if e["cerrado"] else " si no se compra más"))
+        (igv, renta), dia = impuestos_mes.pagos_del_mes(e), impuestos_mes.dia_largo(e["vence"])
+        tabla(("Pago", "Último día", "Monto"), [(f"IGV de {e['mes']}", dia, s(igv)), (f"Renta de {e['mes']}", dia, s(renta))],
+              (76, 70, 40), ("LEFT", "LEFT", "RIGHT"), ("Total", "", s(igv + renta)))
         if not e["cerrado"]:
             parrafo("El cierre supone que las ventas siguen al mismo ritmo diario.")
             if len(e["escenarios"]) > 1:

@@ -95,3 +95,20 @@ def test_mes_cerrado_y_saldo_a_favor_en_pdf():
     assert generar_pdf(pagos.preparar([]), dt.datetime(2027, 1, 10, 9), [a]).startswith(b"%PDF")
     assert "saldo a favor" in im.texto(a) and "Si compras más" not in im.texto(a)
     assert im.ultimo([{"mes": "2026-11", "al_dia": "2026-11-30", "ventas": "1", "compras": "1"}], DIA) is None
+
+
+@pytest.mark.parametrize("mes,ultimo_dia", [  # cronograma 2026 de SUNAT; luego, la misma regla con Semana Santa
+    ((2026, 4), (2026, 5, 19)), ((2026, 5), (2026, 6, 16)), ((2026, 6), (2026, 7, 16)), ((2026, 11), (2026, 12, 18)),
+    ((2026, 12), (2027, 1, 19)), ((2027, 2), (2027, 3, 16)),
+])
+def test_ultimo_dia_de_pago(mes, ultimo_dia):
+    assert im.vence(dt.date(*mes, 15)) == dt.date(*ultimo_dia)
+
+
+def test_semana_santa():
+    assert im._pascua(2026) == dt.date(2026, 4, 5) and im._pascua(2027) == dt.date(2027, 3, 28)
+
+
+def test_los_pagos_que_se_generan_llevan_fecha():
+    texto = im.texto(im.ultimo([{"mes": "2026-12", "al_dia": "2026-12-31", "ventas": "118000", "compras": "59000"}], DIA))
+    assert "IGV de diciembre 2026: S/ 9,000" in texto and "Total: <b>S/ 10,000</b>" in texto and "martes 19/01/2027" in texto

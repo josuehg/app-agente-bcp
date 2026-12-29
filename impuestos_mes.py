@@ -19,6 +19,36 @@ USO = ("Escribe los totales del mes <b>con IGV</b>, primero ventas y luego compr
        "En compras cuenta solo <b>facturas</b> a nombre de la empresa, ya restadas las notas de crédito.")
 
 
+# SUNAT fija el vencimiento mensual por dia habil del mes siguiente (R.S. 281-2022/SUNAT, Anexo I); a esta empresa le toca el 12.
+DIA_HABIL_VENCE = 12
+_FERIADOS = {(1, 1), (5, 1), (6, 7), (6, 29), (7, 23), (7, 28), (7, 29), (8, 6), (8, 30), (10, 8), (11, 1), (12, 8), (12, 9), (12, 25)}
+_DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def _pascua(anio: int) -> dt.date:
+    a, b, c = anio % 19, anio // 100, anio % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    m = (a + 11 * h + 22 * k) // 451
+    mes, dia = divmod(h + k - 7 * m + 114, 31)
+    return dt.date(anio, mes, dia + 1)
+
+
+def vence(dia_del_mes: dt.date) -> dt.date:
+    """Ultimo dia para declarar y pagar el mes de esa fecha. SUNAT puede moverlo (feriado nuevo o prorroga)."""
+    d = (dia_del_mes.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+    santos, habiles = {_pascua(d.year) - dt.timedelta(days=n) for n in (2, 3)}, 0
+    while True:
+        habiles += d.weekday() < 5 and (d.month, d.day) not in _FERIADOS and d not in santos
+        if habiles == DIA_HABIL_VENCE:
+            return d
+        d += dt.timedelta(days=1)
+
+
+def dia_largo(d: dt.date) -> str:
+    return f"{_DIAS[d.weekday()]} {d:%d/%m/%Y}"
+
+
 def leer_avance(argumento: str, hoy: dt.date) -> dict | None:
     """'50000 30000 [mes]' -> la fila para guardar. None si no se entiende (no se adivina)."""
     palabras = re.sub(r"(?i)s/\.?", " ", argumento).lower().replace("setiembre", "septiembre").split()
@@ -68,8 +98,13 @@ def estimar(a: dict) -> dict:
         mas = cierre["falta_comprar"] * parte
         r = calcular(ventas, a["compras"] + mas, *saldos)
         escenarios.append({"compra": mas, "igv": max(0.0, r["igv"]), "renta": r["renta"], "sale": mas + r["total"]})
-    return {"mes": f"{MESES[a['dia'].month - 1]} {a['dia'].year}", "cerrado": a["dia"].day == dias, "ventas_cierre": ventas,
+    return {"mes": f"{MESES[a['dia'].month - 1]} {a['dia'].year}", "vence": vence(a["dia"]), "cerrado": a["dia"].day == dias, "ventas_cierre": ventas,
             "hoy": calcular(a["ventas"], a["compras"], *saldos), "cierre": cierre, "escenarios": escenarios}
+
+
+def pagos_del_mes(e: dict) -> tuple[int, int]:
+    """IGV y renta por pagar al cierre, en soles enteros como en la declaracion."""
+    return round(max(0.0, e["cierre"]["igv"])), round(e["cierre"]["renta"])
 
 
 def texto_igv(igv: float) -> str:
@@ -83,13 +118,13 @@ def notas(a: dict) -> list[str]:
         f"Por cada S/ 1,000 de compras con factura, el IGV baja S/ {baja:,.2f}: comprar solo para pagar menos IGV hace salir más dinero. "
         "Puede tener sentido si es mercadería que igual se iba a comprar y se vende pronto.",
         "Comprar más no baja la renta del mes, que es 1% de las ventas sin IGV. En la renta anual, la mercadería cuenta cuando se vende.",
-        "Es un estimado: supone que todas las ventas y compras llevan IGV. El monto final lo da el contador.",
+        "Es un estimado: supone que todas las ventas y compras llevan IGV. El monto final lo da el contador, y SUNAT puede mover la fecha.",
     ] + ([f"No se descontó saldo a favor de {' ni de '.join(sin)}: si lo hay, se paga menos."] if sin else [])
 
 
 def linea(a: dict) -> str:
     e = estimar(a)
-    return f"🧮 Estimado de {e['mes']} al cierre: IGV <b>{texto_igv(e['cierre']['igv'])}</b>, renta <b>S/ {e['cierre']['renta']:,.2f}</b>"
+    return f"🧮 Estimado de {e['mes']} al cierre: IGV <b>{texto_igv(e['cierre']['igv'])}</b>, renta <b>S/ {e['cierre']['renta']:,.2f}</b>. Último día: {e['vence']:%d/%m/%Y}"
 
 
 def texto(a: dict) -> str:
@@ -102,4 +137,8 @@ def texto(a: dict) -> str:
         if len(e["escenarios"]) > 1:
             lineas += ["", "<b>Si compras más antes del cierre</b>"] + [
                 f"• S/ {s['compra']:,.0f}: IGV S/ {s['igv']:,.0f}. Entre compra e impuestos salen S/ {s['sale']:,.0f}" for s in e["escenarios"]]
+    igv, renta = pagos_del_mes(e)
+    lineas += ["", f"📅 <b>Pagos que se generan{'' if e['cerrado'] else ' si no compras más'}</b>",
+               f"• IGV de {e['mes']}: S/ {igv:,}", f"• Renta de {e['mes']}: S/ {renta:,}",
+               f"Total: <b>S/ {igv + renta:,}</b>", f"Último día para pagar: <b>{dia_largo(e['vence'])}</b>", "No incluye planilla ni cuotas: están en /deudas."]
     return "\n".join(lineas + ["", *(f"<i>{n}</i>" for n in notas(a))])
