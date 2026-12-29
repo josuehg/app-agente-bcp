@@ -86,12 +86,12 @@ def test_el_reporte_trae_el_estimado_y_sale_aunque_falle(avance, monkeypatch):
 
     def falla():
         raise RuntimeError
-    monkeypatch.setattr(sh, "get_avance", falla)
+    monkeypatch.setattr(sh, "get_avances", falla)
     assert bot.procesar_mensaje(GRUPO, "/reporte", [CAJA], False).contenido.startswith(b"%PDF")
 
 
 def test_mes_cerrado_y_saldo_a_favor_en_pdf():
     a = im.ultimo([{"mes": "2026-12", "al_dia": "2026-12-31", "ventas": "1000", "compras": "9000"}], DIA)
-    assert generar_pdf(pagos.preparar([]), dt.datetime(2027, 1, 10, 9), a).startswith(b"%PDF")
+    assert generar_pdf(pagos.preparar([]), dt.datetime(2027, 1, 10, 9), [a]).startswith(b"%PDF")
     assert "saldo a favor" in im.texto(a) and "Si compras más" not in im.texto(a)
     assert im.ultimo([{"mes": "2026-11", "al_dia": "2026-11-30", "ventas": "1", "compras": "1"}], DIA) is None

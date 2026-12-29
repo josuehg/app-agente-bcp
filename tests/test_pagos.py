@@ -285,3 +285,27 @@ def test_el_informe_sale_una_vez_y_solo_al_grupo(mundo, monkeypatch):
 def test_el_aviso_separa_lo_exigible():
     texto = pagos.texto_aviso(pagos.abiertos(pagos.preparar(FILAS[:2])), HOY)
     assert "Suman: <b>S/ 1,300.00</b>" in texto and "por pagar ya: <b>S/ 1,000.00</b>" in texto
+
+
+def test_recordatorio_dos_dias_antes_una_vez_y_solo_al_grupo(mundo, monkeypatch):
+    enviados, guardado, llega = [], [], [False]
+    monkeypatch.setattr(bot, "enviar_pagos", lambda t, chat, m: enviados.append((chat, m.texto)) or llega[0])
+    monkeypatch.setattr(sh, "guardar_estado_bot", lambda clave, valor, unico=True: guardado.append((clave, valor)))
+    p = bot.Programador("T")
+    p.estado = {}
+
+    def pasa(dia, hora):
+        p.proximo_intento_recordatorio = 0
+        p._recordatorio_pagos(dt.datetime(2027, 1, dia, hora))
+
+    pasa(7, 10), pasa(8, 8), pasa(10, 10)
+    assert not enviados
+    pasa(8, 9)
+    assert not guardado  # Telegram no lo acepto: se reintenta
+    llega[0] = True
+    pasa(9, 9), pasa(9, 15)
+    assert [c for c, _ in enviados] == [GRUPO, GRUPO] and guardado == [("recordatorio_pagos", "2027-01-08")]
+    assert "El día 10 sale" in enviados[1][1] and "/avance" in enviados[1][1]
+    pasa(23, 9)
+    assert guardado[-1][1] == "2027-01-23" and "El día 25 sale" in enviados[-1][1]
+    assert "/avance" not in pagos.texto_recordatorio(dt.date(2027, 1, 8), True)

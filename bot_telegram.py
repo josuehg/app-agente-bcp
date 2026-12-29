@@ -38,6 +38,7 @@ import informe_cajero as hoja  # noqa: E402
 import informe_diferencias as inf  # noqa: E402
 import impuestos_mes  # noqa: E402
 import informe_pagos  # noqa: E402
+import odoo_avance  # noqa: E402
 import pagos  # noqa: E402
 import reportes as rp  # noqa: E402
 import sheets_utils as sh  # noqa: E402
@@ -478,7 +479,7 @@ class MensajePagos(NamedTuple):
 AYUDA_PAGOS = (
     "💼 <b>Pagos de la empresa</b>\n"
     "/deudas muestra lo que hay por pagar y cuándo vence.\n"
-    "/reporte manda el PDF; también sale solo los días 10 y 25.\n"
+    "/reporte manda el PDF; también sale solo los días 10 y 25, y dos días antes les recuerdo actualizar los datos.\n"
     "/avance estima el IGV y la renta del mes con tus ventas y compras.\n\n"
     "Aviso solo 7 días antes, 3 días antes y el mismo día. Lo vencido y lo que no tiene fecha, una vez por semana.\n"
     "Cuando pagues algo, toca su botón <b>Pagado</b>. Si te equivocas, toca <b>Deshacer</b>.\n"
@@ -488,11 +489,12 @@ AYUDA_PAGOS = (
 
 def _documento_pagos(df, ahora: dt.datetime) -> Documento:
     try:
-        avance = sh.get_avance()
+        avances = sh.get_avances()
     except Exception as e:  # sin el estimado, el reporte de pagos sale igual
         log(f"avance del mes: {type(e).__name__}")
-        avance = None
-    return Documento(informe_pagos.generar_pdf(df, ahora, avance), f"pagos_{ahora:%Y-%m-%d}.pdf", informe_pagos.texto(df, ahora.date()))
+        avances = []
+    return Documento(informe_pagos.generar_pdf(df, ahora, avances), f"pagos_{ahora:%Y-%m-%d}.pdf",
+                     informe_pagos.texto(df, ahora.date(), avances))
 
 
 def _responder_avance(argumento: str) -> str:
@@ -500,9 +502,13 @@ def _responder_avance(argumento: str) -> str:
         nuevo = impuestos_mes.leer_avance(argumento, sh.hoy_local())
         if nuevo is None or not impuestos_mes.ultimo([nuevo], sh.hoy_local()):
             return "No entendí los montos o el mes no es este ni el anterior. No guardé nada.\n\n" + impuestos_mes.USO
-        return impuestos_mes.texto(impuestos_mes.ultimo([sh.guardar_avance(nuevo)], sh.hoy_local()))
-    avance = sh.get_avance()
-    return impuestos_mes.texto(avance) if avance else "Aún no hay avance de este mes.\n\n" + impuestos_mes.USO
+        texto = impuestos_mes.texto(impuestos_mes.ultimo([sh.guardar_avance(nuevo)], sh.hoy_local()))
+        return texto + ("\n\nEsta noche se reemplaza con lo que diga Odoo." if sh.odoo_configurado() else "")
+    avances = sh.get_avances()
+    if not avances:
+        return "Aún no hay avance de este mes.\n\n" + ("Se lee de Odoo cada noche." if sh.odoo_configurado() else impuestos_mes.USO)
+    atrasado = sh.odoo_configurado() and avances[-1]["dia"] < sh.hoy_local() - dt.timedelta(days=2)
+    return "\n\n".join([impuestos_mes.texto(a) for a in avances] + (["⚠️ Hace días que no se actualiza desde Odoo."] if atrasado else []))
 
 
 def responder_pagos(comando: str, argumento: str = "") -> "str | MensajePagos | Documento":
@@ -1081,6 +1087,8 @@ class Programador:
         self.proxima_revision_notas = 0.0
         self.proxima_revision_pagos = 0.0
         self.proximo_intento_informe_pagos = 0.0
+        self.proximo_intento_odoo = 0.0
+        self.proximo_intento_recordatorio = 0.0
         self.pagos_avisados: set = set()  # por si Telegram lo acepto pero la hoja no se pudo escribir: no repetir
 
     def _cargar(self) -> None:
@@ -1109,6 +1117,8 @@ class Programador:
         self._pdf_diferencias(ahora)
         self._hojas_corte(ahora)
         self._notas_correo(ahora)
+        self._avance_odoo(ahora)
+        self._recordatorio_pagos(ahora)
         self._informe_pagos(ahora)
 
     def _pagos(self, ahora) -> None:
@@ -1134,6 +1144,49 @@ class Programador:
             log(f"pagos avisados: {len(tocan)}")
         except Exception as e:
             log(f"avisos de pagos: {type(e).__name__}")
+
+    def _avance_odoo(self, ahora) -> None:
+        """Una vez por dia (desde las 23:00, o al volver si estuvo apagado) lee de Odoo las ventas y compras del mes. No manda
+        mensajes, salvo que haya que arreglar la clave: eso se avisa una vez por dia al grupo de pagos."""
+        fecha = odoo_avance.fecha_completa(ahora)
+        if (fecha.isoformat() in self.estado.get("avance_odoo", []) or time.time() < self.proximo_intento_odoo
+                or not sh.pagos_configurado() or not sh.odoo_configurado()):
+            return
+        self.proximo_intento_odoo = time.time() + 1800
+        try:
+            sh.actualizar_avance_odoo(fecha)
+            self.estado["avance_odoo"] = [fecha.isoformat()]
+            sh.guardar_estado_bot("avance_odoo", fecha.isoformat(), unico=True)
+            log(f"avance leido de Odoo ({fecha})")
+        except (odoo_avance.ClaveRechazada, odoo_avance.DatosIncompletos) as e:
+            log(f"avance de Odoo: {type(e).__name__}")
+            hoy = ahora.date().isoformat()
+            if hoy in self.estado.get("aviso_odoo", []) or not HORAS_AVISO_PAGOS[0] <= ahora.hour < HORAS_AVISO_PAGOS[1]:
+                return
+            motivo = ("Odoo no aceptó la clave: puede haber vencido." if isinstance(e, odoo_avance.ClaveRechazada)
+                      else "Odoo no mostró las ventas o las compras: revisa los permisos del usuario de la clave.")
+            for chat in sh.telegram_pagos_chat_ids():
+                enviar(self.token, chat, f"⚠️ No se actualizó el IGV y la renta. {motivo}")
+            self.estado["aviso_odoo"] = [hoy]
+            sh.guardar_estado_bot("aviso_odoo", hoy, unico=True)
+        except Exception as e:
+            log(f"avance de Odoo: {type(e).__name__}")
+
+    def _recordatorio_pagos(self, ahora) -> None:
+        """Los dias 8 y 23 recuerda al grupo de pagos actualizar los datos antes del informe."""
+        fecha = pagos.recordatorio_que_toca(ahora.date())
+        if (not fecha or fecha in self.estado.get("recordatorio_pagos", []) or time.time() < self.proximo_intento_recordatorio
+                or not HORAS_AVISO_PAGOS[0] <= ahora.hour < HORAS_AVISO_PAGOS[1] or not sh.pagos_configurado()):
+            return
+        self.proximo_intento_recordatorio = time.time() + 600
+        try:
+            mensaje = MensajePagos(pagos.texto_recordatorio(ahora.date(), sh.odoo_configurado()), None)
+            if not sum(enviar_pagos(self.token, chat, mensaje) for chat in sh.telegram_pagos_chat_ids()):
+                return
+            self.estado["recordatorio_pagos"] = [fecha]
+            sh.guardar_estado_bot("recordatorio_pagos", fecha, unico=True)
+        except Exception as e:
+            log(f"recordatorio de pagos: {type(e).__name__}")
 
     def _informe_pagos(self, ahora) -> None:
         """El PDF de pagos de los dias 10 y 25, una vez por fecha, solo al grupo de pagos."""

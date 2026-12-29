@@ -175,6 +175,19 @@ def informe_que_toca(hoy: dt.date) -> str:
     return dia.isoformat() if (hoy - dia).days <= GRACIA_INFORME else ""
 
 
+def recordatorio_que_toca(hoy: dt.date) -> str:
+    """Dos dias antes de cada informe (8 y 23), o al dia siguiente si el bot estuvo apagado. '' = ninguno."""
+    return next((hoy.replace(day=d - 2).isoformat() for d in DIAS_INFORME if hoy.day in (d - 2, d - 1)), "")
+
+
+def texto_recordatorio(hoy: dt.date, odoo_automatico: bool) -> str:
+    informe = next(d for d in DIAS_INFORME if d > hoy.day)
+    return "\n".join([f"🗓 <b>El día {informe} sale el reporte de pagos</b>", "Antes, pongan al día los datos:",
+                      "• Entrar a SUNAT y revisar deudas y buzón",
+                      *([] if odoo_automatico else ["• Sacar de Odoo las ventas y compras del mes y mandarlas con /avance"]),
+                      "• Marcar con <b>Pagado</b> lo que ya se pagó (/deudas)"])
+
+
 def pagados_desde(df: pd.DataFrame, desde: dt.date) -> tuple[list[dict], int]:
     """Los pagos anotados desde ese dia, y cuantos estan 'Pagado' sin una fecha de pago que se entienda."""
     filas = [{**f, "pago_fecha": leer_fecha(f["fecha_pago"][:10])}

@@ -41,6 +41,7 @@ from googleapiclient.http import MediaIoBaseUpload
 
 import calendario
 import impuestos_mes
+import odoo_avance
 import pagos
 
 # Logica pura del cuadre por turno (no depende de streamlit ni Google).
@@ -2264,10 +2265,10 @@ def _hoja_avance(crear: bool = False):
         return ws
 
 
-def get_avance() -> dict | None:
-    """El avance de ventas y compras que toca mostrar hoy, o None."""
+def get_avances() -> list[dict]:
+    """Los avances de ventas y compras que toca mostrar hoy (mes anterior y mes en curso)."""
     ws = _hoja_avance()
-    return impuestos_mes.ultimo(ws.get_all_records(numericise_ignore=["all"]), hoy_local()) if ws else None
+    return impuestos_mes.vigentes(ws.get_all_records(numericise_ignore=["all"]), hoy_local()) if ws else []
 
 
 def guardar_avance(avance: dict) -> dict:
@@ -2283,6 +2284,18 @@ def guardar_avance(avance: dict) -> dict:
         {"range": gspread.utils.rowcol_to_a1(numero + 2, encabezado.index(c) + 1), "values": [[v]]} for c, v in avance.items()
     ])
     return {**filas[numero], **avance}
+
+
+def odoo_configurado() -> bool:
+    return bool(_secreto("odoo_url", "ODOO_URL") and _secreto("odoo_api_key", "ODOO_API_KEY"))
+
+
+def actualizar_avance_odoo(dia: date) -> None:
+    """Lee de Odoo lo acumulado hasta ese dia y lo guarda en la pestana Avance. Primero lee todo: si algo falla, no guarda nada."""
+    acceso = (_secreto("odoo_url", "ODOO_URL"), _secreto("odoo_api_key", "ODOO_API_KEY"), _secreto("odoo_db", "ODOO_DB"))
+    filas = [odoo_avance.leer_mes(lambda *a: odoo_avance.consultar(*acceso, *a), corte) for corte in odoo_avance.cortes(dia)]
+    for fila in filas:
+        guardar_avance(fila)
 
 
 def telegram_token_configurado() -> bool:

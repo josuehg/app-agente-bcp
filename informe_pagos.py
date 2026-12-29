@@ -16,7 +16,7 @@ AZUL, ROJO, VERDE, GRIS = (31, 56, 100), (190, 30, 45), (30, 130, 60), (110, 110
 MESES_CALENDARIO = 6
 
 
-def generar_pdf(df: pd.DataFrame, generado: dt.datetime, avance: dict | None = None) -> bytes:
+def generar_pdf(df: pd.DataFrame, generado: dt.datetime, avances: list[dict] | None = None) -> bytes:
     from fpdf import FPDF
     from fpdf.fonts import FontFace
 
@@ -121,7 +121,7 @@ def generar_pdf(df: pd.DataFrame, generado: dt.datetime, avance: dict | None = N
                     f"hasta el {max(f['vence_fecha'] for f in resto):%d/%m/%Y}.")
         parrafo("Solo cuenta lo anotado en la hoja: los impuestos de cada mes se suman cuando se agregan.")
 
-    if avance:
+    for avance in avances or []:
         e, s = impuestos_mes.estimar(avance), lambda x: f"S/ {x:,.2f}"
         pdf.add_page()
         titulo(f"Impuestos de {e['mes']}: estimado")
@@ -149,10 +149,11 @@ def generar_pdf(df: pd.DataFrame, generado: dt.datetime, avance: dict | None = N
     return bytes(pdf.output())
 
 
-def texto(df: pd.DataFrame, hoy: dt.date) -> str:
+def texto(df: pd.DataFrame, hoy: dt.date, avances: list[dict] | None = None) -> str:
     """El mensaje que acompana al PDF."""
     g = pagos.agrupar(df, hoy)
     return "\n".join([f"📄 <b>Reporte de pagos</b> al {hoy:%d/%m/%Y}",
                       f"🔴 Por pagar ya: <b>{pagos.total(g['ya'])}</b>",
                       f"🟡 Próximos {pagos.DIAS_DETALLE} días: <b>{pagos.total(g['proximos'])}</b>",
-                      f"⚪ Sin fecha: <b>{pagos.total(g['sin_fecha'])}</b>"])
+                      f"⚪ Sin fecha: <b>{pagos.total(g['sin_fecha'])}</b>",
+                      *(impuestos_mes.linea(a) for a in avances or [])])

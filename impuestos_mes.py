@@ -43,6 +43,13 @@ def ultimo(filas: list[dict], hoy: dt.date) -> dict | None:
     return None
 
 
+def vigentes(filas: list[dict], hoy: dt.date) -> list[dict]:
+    """Los avances que importan hoy: hasta el dia 20 el mes anterior (aun por declarar) y siempre el mes en curso."""
+    fin = hoy.replace(day=1) - dt.timedelta(days=1)
+    meses = ([f"{fin:%Y-%m}"] if hoy.day <= 20 else []) + [f"{hoy:%Y-%m}"]
+    return [a for m in meses if (a := ultimo([f for f in filas if str(f.get("mes", "")).strip() == m], hoy))]
+
+
 def calcular(ventas: float, compras: float, saldo_igv=None, saldo_renta=None) -> dict:
     """Ventas y compras CON IGV. Un IGV negativo es saldo a favor para el mes siguiente."""
     igv = (ventas - compras) * IGV / (1 + IGV) - (saldo_igv or 0)
@@ -78,6 +85,11 @@ def notas(a: dict) -> list[str]:
         "Comprar más no baja la renta del mes, que es 1% de las ventas sin IGV. En la renta anual, la mercadería cuenta cuando se vende.",
         "Es un estimado: supone que todas las ventas y compras llevan IGV. El monto final lo da el contador.",
     ] + ([f"No se descontó saldo a favor de {' ni de '.join(sin)}: si lo hay, se paga menos."] if sin else [])
+
+
+def linea(a: dict) -> str:
+    e = estimar(a)
+    return f"🧮 Estimado de {e['mes']} al cierre: IGV <b>{texto_igv(e['cierre']['igv'])}</b>, renta <b>S/ {e['cierre']['renta']:,.2f}</b>"
 
 
 def texto(a: dict) -> str:
