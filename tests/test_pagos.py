@@ -225,3 +225,63 @@ def test_los_botones_caben_en_telegram():
     f = {"id": "x" * 10, "concepto": "Concepto larguísimo " * 5, "estado": "Pendiente"}
     for b in (pagos.boton_pagar(f), pagos.boton_deshacer(f)):
         assert len(b["callback_data"].encode()) <= 64 and len(b["text"]) < 64
+
+
+# --- informe en PDF -------------------------------------------------------------------------------------------------
+def test_dias_de_informe():
+    assert pagos.informe_que_toca(dt.date(2027, 1, 10)) == "2027-01-10"
+    assert pagos.informe_que_toca(dt.date(2027, 1, 13)) == "2027-01-10"  # el bot estuvo apagado
+    assert pagos.informe_que_toca(dt.date(2027, 1, 14)) == pagos.informe_que_toca(dt.date(2027, 1, 9)) == ""
+    assert pagos.informe_que_toca(dt.date(2027, 1, 25)) == "2027-01-25"
+    assert pagos.corte_anterior(dt.date(2027, 1, 10)) == dt.date(2026, 12, 25)
+    assert pagos.corte_anterior(dt.date(2027, 1, 25)) == dt.date(2027, 1, 10)
+
+
+def test_pagados_desde_el_informe_anterior():
+    df = pagos.preparar([
+        {"concepto": "Viejo", "estado": "Pagado", "fecha_pago": "2026-12-01T10:00:00"},
+        {"concepto": "Nuevo", "estado": "Pagado", "fecha_pago": "2027-01-15T10:00:00"},
+        {"concepto": "A mano", "estado": "pagado", "fecha_pago": "16/01/2027"},
+        {"concepto": "Sin día", "estado": "Pagado"}, {"concepto": "Anulado", "estado": "Anulado"},
+    ])
+    filas, sin_dia = pagos.pagados_desde(df, dt.date(2027, 1, 10))
+    assert [f["concepto"] for f in filas] == ["Nuevo", "A mano"] and sin_dia == 1
+
+
+@pytest.mark.parametrize("filas", [FILAS, [], [{"concepto": "Raro → 🙂 " * 12, "monto": "x", "vence": "luego", "nota": "ñ" * 300}]])
+def test_el_pdf_se_genera_siempre(filas):
+    from informe_pagos import generar_pdf
+    assert generar_pdf(pagos.preparar(filas), dt.datetime(2027, 1, 25, 9, 0)).startswith(b"%PDF")
+
+
+def test_reporte_solo_en_el_grupo_de_pagos(mundo):
+    doc = bot.procesar_mensaje(GRUPO, "/reporte", [CAJA], False)
+    assert isinstance(doc, bot.Documento) and "S/ 1,000.00" in doc.texto
+    assert "solo funciona en el grupo de pagos" in bot.procesar_mensaje(CAJA, "/reporte", [CAJA], False)
+
+
+def test_el_informe_sale_una_vez_y_solo_al_grupo(mundo, monkeypatch):
+    enviados, guardado, llega = [], [], [False]
+    monkeypatch.setattr(bot, "enviar_documento", lambda t, chat, doc: enviados.append(chat) or llega[0])
+    monkeypatch.setattr(sh, "guardar_estado_bot", lambda clave, valor, unico=True: guardado.append((clave, valor)))
+    p = bot.Programador("T")
+    p.estado = {}
+
+    def pasa(dia, hora):
+        p.proximo_intento_informe_pagos = 0
+        p._informe_pagos(dt.datetime(2027, 1, dia, hora, 0))
+
+    pasa(9, 10), pasa(10, 8)
+    assert not enviados
+    pasa(10, 9)
+    assert enviados == [GRUPO] and not guardado  # Telegram no lo acepto: se reintenta
+    llega[0] = True
+    pasa(10, 10), pasa(10, 11), pasa(11, 9)
+    assert enviados == [GRUPO, GRUPO] and guardado == [("informe_pagos", "2027-01-10")]
+    pasa(25, 9)
+    assert guardado[-1] == ("informe_pagos", "2027-01-25")
+
+
+def test_el_aviso_separa_lo_exigible():
+    texto = pagos.texto_aviso(pagos.abiertos(pagos.preparar(FILAS[:2])), HOY)
+    assert "Suman: <b>S/ 1,300.00</b>" in texto and "por pagar ya: <b>S/ 1,000.00</b>" in texto

@@ -36,6 +36,8 @@ for _nombre in ("streamlit", "streamlit.runtime.caching.cache_data_api", "stream
 import cuadre  # noqa: E402
 import informe_cajero as hoja  # noqa: E402
 import informe_diferencias as inf  # noqa: E402
+import impuestos_mes  # noqa: E402
+import informe_pagos  # noqa: E402
 import pagos  # noqa: E402
 import reportes as rp  # noqa: E402
 import sheets_utils as sh  # noqa: E402
@@ -63,6 +65,8 @@ COMANDOS_MENU = [
 # Los del grupo de pagos. No van en el menu general: ahi los verian los grupos de caja.
 COMANDOS_PAGOS = [
     ("deudas", "Pagos pendientes y sus vencimientos"),
+    ("reporte", "Reporte de pagos en PDF"),
+    ("avance", "IGV y renta del mes: ventas y compras"),
     ("ayuda", "Cómo usar este grupo"),
     ("id", "Ver el chat id de este grupo"),
 ]
@@ -462,6 +466,9 @@ def _pdf_diferencias(argumento: str, hoy) -> "Documento | str":
 # ---------------------------------------------------------------------
 # Pagos de la empresa: solo en el grupo de TELEGRAM_PAGOS_CHAT_ID (ver pagos.py)
 # ---------------------------------------------------------------------
+CMD_PAGOS = ("deudas", "pagos", "reporte", "avance")
+
+
 class MensajePagos(NamedTuple):
     """Un texto con los botones para marcar pagos."""
     texto: str
@@ -470,18 +477,44 @@ class MensajePagos(NamedTuple):
 
 AYUDA_PAGOS = (
     "💼 <b>Pagos de la empresa</b>\n"
-    "/deudas muestra lo que hay por pagar y cuándo vence.\n\n"
+    "/deudas muestra lo que hay por pagar y cuándo vence.\n"
+    "/reporte manda el PDF; también sale solo los días 10 y 25.\n"
+    "/avance estima el IGV y la renta del mes con tus ventas y compras.\n\n"
     "Aviso solo 7 días antes, 3 días antes y el mismo día. Lo vencido y lo que no tiene fecha, una vez por semana.\n"
     "Cuando pagues algo, toca su botón <b>Pagado</b>. Si te equivocas, toca <b>Deshacer</b>.\n"
     "Tocar el botón no paga nada: solo deja anotado que ya se pagó."
 )
 
 
-def responder_pagos(comando: str) -> "str | MensajePagos":
-    if comando in ("deudas", "pagos"):
+def _documento_pagos(df, ahora: dt.datetime) -> Documento:
+    try:
+        avance = sh.get_avance()
+    except Exception as e:  # sin el estimado, el reporte de pagos sale igual
+        log(f"avance del mes: {type(e).__name__}")
+        avance = None
+    return Documento(informe_pagos.generar_pdf(df, ahora, avance), f"pagos_{ahora:%Y-%m-%d}.pdf", informe_pagos.texto(df, ahora.date()))
+
+
+def _responder_avance(argumento: str) -> str:
+    if argumento:
+        nuevo = impuestos_mes.leer_avance(argumento, sh.hoy_local())
+        if nuevo is None or not impuestos_mes.ultimo([nuevo], sh.hoy_local()):
+            return "No entendí los montos o el mes no es este ni el anterior. No guardé nada.\n\n" + impuestos_mes.USO
+        return impuestos_mes.texto(impuestos_mes.ultimo([sh.guardar_avance(nuevo)], sh.hoy_local()))
+    avance = sh.get_avance()
+    return impuestos_mes.texto(avance) if avance else "Aún no hay avance de este mes.\n\n" + impuestos_mes.USO
+
+
+def responder_pagos(comando: str, argumento: str = "") -> "str | MensajePagos | Documento":
+    if comando in CMD_PAGOS:
         if not sh.pagos_configurado():
             return "⚠️ Falta configurar la hoja de pagos (PAGOS_SPREADSHEET_ID)."
-        texto, detalle = pagos.texto_deudas(_fresco(sh.get_pagos_df), sh.hoy_local())
+        if comando == "avance":
+            return _responder_avance(argumento)
+        df = _fresco(sh.get_pagos_df)
+        if comando == "reporte":
+            return _documento_pagos(df, sh.ahora_local().replace(tzinfo=None))
+        texto, detalle = pagos.texto_deudas(df, sh.hoy_local())
         return MensajePagos(texto, pagos.teclado(detalle))
     return AYUDA_PAGOS
 
@@ -566,11 +599,11 @@ def procesar_mensaje(chat_id, texto: str, autorizados: list[str], es_privado: bo
     if destino and nombre_bot and destino.lower() != nombre_bot.lower():
         return None  # el comando es para otro bot del grupo
     es_de_pagos = str(chat_id) in sh.telegram_pagos_chat_ids()
-    if comando in ("deudas", "pagos") and not es_de_pagos and str(chat_id) in autorizados:
+    if comando in CMD_PAGOS and not es_de_pagos and str(chat_id) in autorizados:
         return "Ese comando solo funciona en el grupo de pagos."
-    if es_de_pagos and comando != "id" and (comando in ("deudas", "pagos") or str(chat_id) not in autorizados):
+    if es_de_pagos and comando != "id" and (comando in CMD_PAGOS or str(chat_id) not in autorizados):
         try:
-            return responder_pagos(comando)
+            return responder_pagos(comando, argumento.strip())
         except Exception as e:
             log(f"error en /{comando}: {type(e).__name__}")
             return "⚠️ No pude leer la hoja de pagos ahora. Intenta de nuevo en un minuto."
@@ -1047,6 +1080,7 @@ class Programador:
         self.proximo_intento_hojas = 0.0
         self.proxima_revision_notas = 0.0
         self.proxima_revision_pagos = 0.0
+        self.proximo_intento_informe_pagos = 0.0
         self.pagos_avisados: set = set()  # por si Telegram lo acepto pero la hoja no se pudo escribir: no repetir
 
     def _cargar(self) -> None:
@@ -1075,6 +1109,7 @@ class Programador:
         self._pdf_diferencias(ahora)
         self._hojas_corte(ahora)
         self._notas_correo(ahora)
+        self._informe_pagos(ahora)
 
     def _pagos(self, ahora) -> None:
         """Avisa al grupo de pagos lo que vence. Lo avisado se anota en la propia hoja, y solo si Telegram lo acepto."""
@@ -1099,6 +1134,23 @@ class Programador:
             log(f"pagos avisados: {len(tocan)}")
         except Exception as e:
             log(f"avisos de pagos: {type(e).__name__}")
+
+    def _informe_pagos(self, ahora) -> None:
+        """El PDF de pagos de los dias 10 y 25, una vez por fecha, solo al grupo de pagos."""
+        fecha = pagos.informe_que_toca(ahora.date())
+        if (not fecha or fecha in self.estado.get("informe_pagos", []) or time.time() < self.proximo_intento_informe_pagos
+                or not HORAS_AVISO_PAGOS[0] <= ahora.hour < HORAS_AVISO_PAGOS[1] or not sh.pagos_configurado()):
+            return
+        self.proximo_intento_informe_pagos = time.time() + 600
+        try:
+            doc = _documento_pagos(_fresco(sh.get_pagos_df), ahora)
+            if not sum(enviar_documento(self.token, chat, doc) for chat in sh.telegram_pagos_chat_ids()):
+                return
+            self.estado["informe_pagos"] = [fecha]
+            sh.guardar_estado_bot("informe_pagos", fecha, unico=True)
+            log(f"informe de pagos enviado ({fecha})")
+        except Exception as e:
+            log(f"informe de pagos: {type(e).__name__}")
 
     def _calendario(self) -> None:
         """Antes de usar los ciclos, trae de Calendario los dias de pago (sin mandar mensajes; como mucho cada 5 min)."""
@@ -1346,7 +1398,7 @@ def main() -> None:
     llamar(token, "deleteWebhook")  # por si algun dia hubo uno: con webhook no se puede usar getUpdates
     llamar(token, "setMyCommands", {"commands": json.dumps([{"command": c, "description": d} for c, d in COMANDOS_MENU])})
     for chat in sh.telegram_pagos_chat_ids():
-        propios = COMANDOS_PAGOS if chat not in sh.telegram_chat_ids() else COMANDOS_PAGOS[:1] + COMANDOS_MENU
+        propios = COMANDOS_PAGOS if chat not in sh.telegram_chat_ids() else COMANDOS_PAGOS[:3] + COMANDOS_MENU
         llamar(token, "setMyCommands", {"commands": json.dumps([{"command": c, "description": d} for c, d in propios]),
                                         "scope": json.dumps({"type": "chat", "chat_id": chat})})
     global NOMBRE_BOT

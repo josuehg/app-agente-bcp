@@ -40,6 +40,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 
 import calendario
+import impuestos_mes
 import pagos
 
 # Logica pura del cuadre por turno (no depende de streamlit ni Google).
@@ -2248,6 +2249,40 @@ def actualizar_pago(id_pago: str, **campos) -> None:
         {"range": gspread.utils.rowcol_to_a1(fila, encabezado.index(c) + 1), "values": [[v]]} for c, v in campos.items()
     ])
     get_pagos_df.clear()
+
+
+def _hoja_avance(crear: bool = False):
+    """La pestana Avance del Google Sheet de pagos (None si aun no existe y no se pide crearla)."""
+    libro = _get_gspread_client().open_by_key(_secreto("pagos_spreadsheet_id", "PAGOS_SPREADSHEET_ID"))
+    try:
+        return libro.worksheet("Avance")
+    except gspread.WorksheetNotFound:
+        if not crear:
+            return None
+        ws = libro.add_worksheet(title="Avance", rows=200, cols=len(impuestos_mes.COLUMNAS))
+        ws.append_row(impuestos_mes.COLUMNAS)
+        return ws
+
+
+def get_avance() -> dict | None:
+    """El avance de ventas y compras que toca mostrar hoy, o None."""
+    ws = _hoja_avance()
+    return impuestos_mes.ultimo(ws.get_all_records(numericise_ignore=["all"]), hoy_local()) if ws else None
+
+
+def guardar_avance(avance: dict) -> dict:
+    """Guarda el avance de un mes y devuelve su fila completa. Si el mes ya estaba, cambia sus totales y respeta los saldos a
+    favor puestos a mano."""
+    ws = _hoja_avance(crear=True)
+    encabezado, filas = ws.row_values(1), ws.get_all_records(numericise_ignore=["all"])
+    numero = next((n for n, f in enumerate(filas) if str(f.get("mes", "")).strip() == avance["mes"]), None)
+    if numero is None:
+        ws.append_row([avance.get(c, "") for c in encabezado], value_input_option="RAW")
+        return avance
+    _escribir_y_confirmar(ws, [
+        {"range": gspread.utils.rowcol_to_a1(numero + 2, encabezado.index(c) + 1), "values": [[v]]} for c, v in avance.items()
+    ])
+    return {**filas[numero], **avance}
 
 
 def telegram_token_configurado() -> bool:

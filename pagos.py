@@ -33,6 +33,8 @@ CERRADOS = {"pagado", "pagada", "anulado", "anulada"}
 DIAS_AVISO = (0, 3, 7)  # el mismo dia, 3 dias antes y 7 dias antes
 DIAS_DETALLE = 45  # /deudas detalla lo que vence hasta aqui; el resto va sumado
 MAX_BOTONES = 12
+DIAS_INFORME = (10, 25)  # antes de declarar y antes de las cuotas de fin de mes
+GRACIA_INFORME = 3  # si el bot estuvo apagado ese dia, el informe sale hasta 3 dias despues
 
 
 def leer_monto(valor) -> float | None:
@@ -83,8 +85,18 @@ def soles(monto) -> str:
     return "monto por confirmar" if monto is None else f"S/ {monto:,.2f}"
 
 
-def _total(filas: list[dict]) -> str:
-    texto = soles(sum(f["monto_num"] or 0 for f in filas))
+def suma(filas: list[dict]) -> float:
+    return sum(f["monto_num"] or 0 for f in filas)
+
+
+def cuantos(filas: list[dict]) -> str:
+    """'3 pagos, 1 sin monto'."""
+    sin = sum(f["monto_num"] is None for f in filas)
+    return f"{len(filas)} pago{'' if len(filas) == 1 else 's'}" + (f", {sin} sin monto" if sin else "")
+
+
+def total(filas: list[dict]) -> str:
+    texto = soles(suma(filas))
     return texto + (" + montos por confirmar" if any(f["monto_num"] is None for f in filas) else "")
 
 
@@ -124,28 +136,72 @@ def por_avisar(df: pd.DataFrame, hoy: dt.date) -> list[tuple[dict, str]]:
     return [(f, m) for f in abiertos(df) if (m := marca_de_aviso(f, hoy)) and m != f["ultimo_aviso"]]
 
 
+def agrupar(df: pd.DataFrame, hoy: dt.date) -> dict[str, list[dict]]:
+    """Lo pendiente en cuatro grupos: ya (exigible o vencido), proximos, sin_fecha y despues."""
+    limite, g = hoy + dt.timedelta(days=DIAS_DETALLE), {"ya": [], "proximos": [], "sin_fecha": [], "despues": []}
+    for f in abiertos(df):
+        vence = f["vence_fecha"]
+        if es_ya(f) or (vence and vence < hoy):
+            g["ya"].append(f)
+        else:
+            g["sin_fecha" if not vence else "proximos" if vence <= limite else "despues"].append(f)
+    return g
+
+
+def por_mes(filas: list[dict]) -> list[tuple[tuple[int, int], list[dict]]]:
+    meses: dict = {}
+    for f in filas:
+        meses.setdefault((f["vence_fecha"].year, f["vence_fecha"].month), []).append(f)
+    return sorted(meses.items())
+
+
+def fecha_corta(f: dict) -> str:
+    if f["vence_fecha"]:
+        return f"{f['vence_fecha']:%d/%m/%Y}"
+    return f"¿{f['vence']}?" if f["vence"] else ("Exigible" if es_ya(f) else "Por confirmar")
+
+
+def corte_anterior(hoy: dt.date) -> dt.date:
+    """El dia de informe anterior a hoy: desde ahi se cuenta 'lo pagado'."""
+    dia = hoy - dt.timedelta(days=1)
+    while dia.day not in DIAS_INFORME:
+        dia -= dt.timedelta(days=1)
+    return dia
+
+
+def informe_que_toca(hoy: dt.date) -> str:
+    """La fecha del informe que toca mandar hoy ('' = ninguno). Sirve de marca para no repetirlo."""
+    dia = corte_anterior(hoy + dt.timedelta(days=1))
+    return dia.isoformat() if (hoy - dia).days <= GRACIA_INFORME else ""
+
+
+def pagados_desde(df: pd.DataFrame, desde: dt.date) -> tuple[list[dict], int]:
+    """Los pagos anotados desde ese dia, y cuantos estan 'Pagado' sin una fecha de pago que se entienda."""
+    filas = [{**f, "pago_fecha": leer_fecha(f["fecha_pago"][:10])}
+             for f in df[df["estado"].str.lower().isin({"pagado", "pagada"})].to_dict("records")]
+    con_dia = [f for f in filas if f["pago_fecha"]]
+    return sorted((f for f in con_dia if f["pago_fecha"] >= desde), key=lambda f: f["pago_fecha"]), len(filas) - len(con_dia)
+
+
 def texto_aviso(filas: list[dict], hoy: dt.date) -> str:
-    return "\n".join(["🔔 <b>Pagos por atender</b>", *(_linea(f, hoy) for f in filas), "", f"Suman: <b>{_total(filas)}</b>",
+    ya = [f for f in filas if es_ya(f) or (f["vence_fecha"] and f["vence_fecha"] < hoy)]
+    return "\n".join(["🔔 <b>Pagos por atender</b>", *(_linea(f, hoy) for f in filas), "", f"Suman: <b>{total(filas)}</b>",
+                      *([f"De eso, por pagar ya: <b>{total(ya)}</b>"] if ya and len(ya) < len(filas) else []),
                       "Cuando pagues uno, toca su botón. /deudas muestra todo."])
 
 
 def texto_deudas(df: pd.DataFrame, hoy: dt.date) -> tuple[str, list[dict]]:
     """El estado de cuenta y los pagos que muestra en detalle (para ponerles boton)."""
-    todos = abiertos(df)
-    if not todos:
+    g = agrupar(df, hoy)
+    ya, proximos, sin_fecha, despues = g["ya"], g["proximos"], g["sin_fecha"], g["despues"]
+    if not any(g.values()):
         return "✅ No hay pagos pendientes en la hoja.", []
-    limite = hoy + dt.timedelta(days=DIAS_DETALLE)
-    ya = [f for f in todos if es_ya(f) or (f["vence_fecha"] and f["vence_fecha"] < hoy)]
-    resto = [f for f in todos if f not in ya]
-    proximos = [f for f in resto if f["vence_fecha"] and f["vence_fecha"] <= limite]
-    sin_fecha = [f for f in resto if not f["vence_fecha"]]
-    despues = [f for f in resto if f["vence_fecha"] and f["vence_fecha"] > limite]
     partes = [f"📋 <b>Estado de cuenta</b> al {hoy:%d/%m/%Y}"]
     for titulo, filas in (("🔴 Por pagar ya", ya), (f"🟡 Próximos {DIAS_DETALLE} días", proximos), ("⚪ Sin fecha", sin_fecha)):
         if filas:
-            partes.append(f"\n<b>{titulo}: {_total(filas)}</b>\n" + "\n".join(_linea(f, hoy) for f in filas))
+            partes.append(f"\n<b>{titulo}: {total(filas)}</b>\n" + "\n".join(_linea(f, hoy) for f in filas))
     if despues:
-        partes.append(f"\n🗓 <b>Más adelante: {_total(despues)}</b> en {len(despues)} pagos, "
+        partes.append(f"\n🗓 <b>Más adelante: {total(despues)}</b> en {len(despues)} pagos, "
                       f"hasta el {max(f['vence_fecha'] for f in despues):%d/%m/%Y}")
     partes.append("\n<i>Sale de la hoja de pagos, no de SUNAT en vivo. No incluye intereses nuevos.</i>")
     return "\n".join(partes), ya + proximos + sin_fecha
